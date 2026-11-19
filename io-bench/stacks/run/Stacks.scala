@@ -173,7 +173,7 @@ object Stacks {
         () => { checked(root, nightly, "sbt", "-batch", "-no-colors", "ioCapBenchNative/nativeLink"); () },
         () => Seq(nativeBinary(root).getPath()),
         root,
-        version = () => "`KqueueBackend`, Scala Native nightly, release build"
+        version = () => "`EventPollingBackend`, Scala Native nightly, release build"
       ),
       Stack(
         "nio-pool",
