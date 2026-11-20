@@ -4,6 +4,7 @@ package posix
 import java.nio.ByteBuffer
 import scala.scalanative.memory.PointerBuffer
 import scala.scalanative.memory.PointerBufferOps.given
+import scala.scalanative.runtime.ByteArray
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
@@ -19,14 +20,20 @@ private[io] object NativeBuffer {
     PointerBuffer.wrap(alloc[Byte](capacity), capacity)
   }
 
+  /** Returns `true` if the kernel can be given `buf`'s own memory: native memory (`allocate` / `PointerBuffer.wrap`),
+    * or a heap array (`ByteBuffer.allocate`, and `allocateDirect` on Scala Native), which Scala Native's collectors
+    * never move. A read-only buffer has neither, and is staged.
+    */
+  def addressable(buf: ByteBuffer): Boolean = buf.hasPointer() || buf.hasArray()
+
   /** Runs `body` with a kernel-addressable `ByteBuffer` representing `buf`: passes `buf` directly if it is already
-    * pointer-backed (`allocate` / `PointerBuffer.wrap`), or stages it through a temporary native buffer (copying
+    * `addressable`, or stages it through a temporary native buffer (copying
     * remaining bytes in if `copyIn`, and copying written bytes back and advancing `buf`'s position if `copyOut`).
     */
   inline def staged[A](buf: ByteBuffer, inline copyIn: Boolean, inline copyOut: Boolean)(
       inline body: ByteBuffer => A
   ): A =
-    if buf.hasPointer() then body(buf)
+    if addressable(buf) then body(buf)
     else {
       val zone = Zone.open()
       try {
@@ -37,8 +44,8 @@ private[io] object NativeBuffer {
       } finally zone.close()
     }
 
-  /** Like `staged` for an array of buffers: pointer-backed buffers and already-empty buffers (`!hasRemaining()`) are
-    * passed directly, while non-empty heap/read-only buffers are staged through temporary native buffers.
+  /** Like `staged` for an array of buffers: addressable buffers and already-empty buffers (`!hasRemaining()`) are
+    * passed directly, while non-empty read-only buffers are staged through temporary native buffers.
     */
   inline def staged[A](bufs: Array[ByteBuffer], inline copyIn: Boolean, inline copyOut: Boolean)(
       inline body: Array[ByteBuffer] => A
@@ -51,7 +58,7 @@ private[io] object NativeBuffer {
         var i = 0
         while i < bufs.length do {
           val b = bufs(i)
-          if b.hasRemaining() && !b.hasPointer() then
+          if b.hasRemaining() && !addressable(b) then
             stands(i) = standIn(b, stagingMemory(b.remaining())(using zone), copyIn)
           i += 1
         }
@@ -65,12 +72,12 @@ private[io] object NativeBuffer {
       } finally zone.close()
     }
 
-  /** Returns `true` if every non-empty buffer in `bufs` is already pointer-backed. */
+  /** Returns `true` if every non-empty buffer in `bufs` is `addressable`. */
   def allAddressable(bufs: Array[ByteBuffer]): Boolean = {
     var i = 0
     while i < bufs.length do {
       val b = bufs(i)
-      if b.hasRemaining() && !b.hasPointer() then return false
+      if b.hasRemaining() && !addressable(b) then return false
       i += 1
     }
     true
@@ -105,7 +112,9 @@ private[io] object NativeBuffer {
   }
 
   /** The address of the buffer's current position. */
-  def atPosition(buf: ByteBuffer): Ptr[Byte] = buf.pointer() + buf.position()
+  def atPosition(buf: ByteBuffer): Ptr[Byte] =
+    if buf.hasPointer() then buf.pointer() + buf.position()
+    else buf.array().asInstanceOf[ByteArray].atUnsafe(buf.arrayOffset() + buf.position())
 
   /** Moves the position forward after the kernel filled or drained `n` bytes at it. */
   def advance(buf: ByteBuffer, n: Int): Unit = buf.position(buf.position() + n)
