@@ -67,3 +67,11 @@ class NioSimpleIOSocketSuite extends SimpleIOChecks with IpStreamFixture {
 class NioSimpleIOIpStreamSuite extends SimpleIOIpStreamChecks {
   val backend: Backend { type Interface <: IpStreams } = NioBackend
 }
+
+class NioProgramEndSuite extends ProgramEndContract {
+  val backend: Backend { type Interface <: IpStreams } = NioBackend
+}
+
+class NioThreadedProgramSuite extends ThreadedProgramContract {
+  val backend: Backend { type Interface <: Blocking & IpStreams } = NioBackend
+}
