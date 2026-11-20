@@ -9,8 +9,8 @@ another branch's.
   backend. Each prints one line, `bench: <name> <ops> ops <seconds> s <microseconds> us/op`.
 - `jvm/`, `native/` and `js/` have each platform's buffers (`BenchPlatform`) and its `BenchMain`, which runs `CapBench`
   over this branch's backends: `NioBackend` and `NioPoolBackend` on the JVM, `EventPollingBackend` and, on Linux,
-  `UringBackend` on Scala Native, `NodeBackend` on Scala.js. `jvm-native/` and `js/` have what the bench asks of the system beside the backend
-  (`BenchFiles`).
+  `UringBackend` on Scala Native, `NodeBackend` on Scala.js. `jvm-native/` and `js/` have what the bench asks of the
+  system beside the backend (`BenchFiles`).
 - `other/` has the `BenchMain`s and the build definition for the branch compared against, `async-io-backends`, whose
   backends are started differently. They are not built here.
 - `compare/` has `Compare`, which builds and runs both sides and writes the comparison.
