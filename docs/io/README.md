@@ -29,6 +29,7 @@ it. Futures, groups, `sleep` and `withTimeout` work as anywhere in gears, `sleep
 | `ioReferenceDemos` (`io-reference/demos/`) | the demos over the reference backend: `ioReferenceDemos/run <command>` | the reference backend, the testkit |
 | `ioPoller` (`io-poller/`, JVM, Scala Native and Scala.js) | event-queue backends and test suites: `gears.async.io.nio.NioBackend` and `NioPoolBackend` on JVM, `gears.async.io.eventpolling.EventPollingBackend` on Scala Native (`kqueue` or `epoll`), and `gears.async.io.node.NodeBackend` on Scala.js (`shared/` holds common code under `gears.async.io.shareable`; `jvm-native/` holds multithreaded pool code) | core, the testkit's contracts |
 | `ioPollerDemos` (`io-poller/demos/`) | demos over these backends: `ioPollerDemosJVM/run <command>`, `ioPollerDemosNative/run <command>`, and `ioPollerDemosJS/fastLinkJS` run under Node.js | the backends, the testkit |
+| `ioUring` (`io-uring/`, Scala Native, Linux 6.0 or later) | the io_uring backend, `gears.async.io.uring.UringBackend`, on `ioPoller`'s pool, each worker's poller a ring of its own (see `uring.md`), and its suites | `ioPoller`, the testkit's contracts; liburing |
 
 The interface is in `shared/`, so it compiles on every platform gears does, and so does the testkit; the
 JVM, Scala Native and Scala.js each have a backend to run its contracts and demos on. A backend outside this repository is written in a package
