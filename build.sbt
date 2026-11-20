@@ -330,3 +330,4 @@ lazy val ioCapBench =
       nativeConfig ~= { _.withMultithreading(true).withMode(scala.scalanative.build.Mode.releaseFast) }
     )
     .dependsOn(ioPoller)
+    .nativeConfigure(_.dependsOn(ioUring))
