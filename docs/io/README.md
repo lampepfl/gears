@@ -51,6 +51,8 @@ A backend can start with `OpsContract`, which requires no handle fixture or opti
 | `FifoContract` | `Fifos` and host filesystem setup |
 | `FifoFileContract` | `Fifos & RegularFiles`, checking that the two kinds are distinguished |
 | `ResolveContract`, `SimpleIOResolveChecks` | `Resolving` |
+| `ProgramEndContract` | `IpStreams`: what a program leaves as it ends, and that its handles are its `Io`'s alone |
+| `ThreadedProgramContract` | `Blocking & IpStreams`, and host threads: a blocking op at a program's end, and programs under way at once |
 
 A stream fixture supplies independently closable, connected, buffered byte-stream ends; closing the write end delivers
 EOF after queued bytes. Allow at least 64 bytes of setup writes before a reader starts; transfer and chunk sizes may
@@ -177,7 +179,7 @@ result-returning openers, `read`, `writeAll`, `accept`, `resolve`, `closeGracefu
 repeatable pooled read consumed as a gears channel, with the pool's window and the channel's backlog as back-pressure.
 `SimpleIOChecks` checks its stream helpers over a supplied stream fixture; `SimpleIOIpStreamChecks` and
 `SimpleIOResolveChecks` check their respective capabilities independently. Each demo takes the `Io` it runs with, over
-the capabilities it needs, and its `Async`, and only a backend's demo application starts a run:
+the capabilities it needs, and its `Async`, and only a backend's demo application starts a program:
 `ioReferenceDemos/run <command>`.
 
 ## Running the suites
