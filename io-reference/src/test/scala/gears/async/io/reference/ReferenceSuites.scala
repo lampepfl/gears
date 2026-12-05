@@ -86,3 +86,11 @@ class ReferenceSimpleIOIpStreamSuite extends SimpleIOIpStreamChecks {
 class ReferenceSimpleIOResolveSuite extends SimpleIOResolveChecks {
   val backend: Backend { type Interface <: Resolving } = ReferenceBackend
 }
+
+class ReferenceProgramEndSuite extends ProgramEndContract {
+  val backend: Backend { type Interface <: IpStreams } = ReferenceBackend
+}
+
+class ReferenceThreadedProgramSuite extends ThreadedProgramContract {
+  val backend: Backend { type Interface <: Blocking & IpStreams } = ReferenceBackend
+}

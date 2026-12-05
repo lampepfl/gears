@@ -77,7 +77,17 @@ sealed abstract class RefHandle(kind: String) {
       case other                         => other.close()
     }
     closed()
+    val io = owner
+    if io != null then io.forget(this)
   }
+
+  /** The `Io` that opened this handle, set as it is opened. */
+  @volatile private[reference] var owner: RefIo | Null = null
+
+  /** Closes this handle if nothing has: for its `Io`, as its program ends. */
+  private[reference] def closeLeftOpen(): Unit =
+    try close(new Wait)
+    catch case _: java.io.IOException => () // closed already, or failing to close: nothing is left to do for it
 
   /** What else closing does once the I/O object is closed. */
   protected def closed(): Unit = ()
