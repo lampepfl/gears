@@ -17,10 +17,10 @@ import scala.util.Failure
   * can't be ended: the report is written to `FailsOnStarvation.Log`, and if the test is still running `GraceMillis`
   * later the test process is ended, failing the run rather than hanging it.
   *
-  * Not at once where the machine is a shared one (`FailsOnStarvation.budgetMillis`, a minute on CI): a worker's thread
-  * there may be kept off its processor for longer than the pool's threshold by the machine itself, with nothing wrong
-  * in the test. The report is then only printed, and the test is failed as above if it is still running when the budget
-  * has passed, which only a test that is stuck is.
+  * Not at once, unless configured so (`FailsOnStarvation.budgetMillis`, a minute by default): a worker's thread may be
+  * kept for longer than the pool's threshold with nothing wrong in the test, by the machine or by the platform's own
+  * runtime. The report is then only printed, and the test is failed as above if it is still running when the budget has
+  * passed, which only a test that is stuck is.
   *
   * Only where the platform's pool is one a test can be failed for (`PollerPlatform.failsOnStarvation`): on the JVM a
   * worker is kept for longer than the threshold by the JVM itself, loading and compiling what a test first runs, and
@@ -119,19 +119,23 @@ object FailsOnStarvation {
   /** The environment variable that gives `budgetMillis`, in milliseconds. */
   inline val BudgetVariable = "GEARS_IO_TEST_STARVATION_BUDGET_MILLIS"
 
-  /** How long a test may go on after a worker of its was reported before it is failed for it: none unless configured
-    * (`BudgetVariable`), which fails it at once, and a minute on CI (where `CI` is set, as GitHub Actions does), whose
-    * machines keep a thread waiting for longer than the pool's threshold now and then.
+  /** How long a test may go on after a worker of its was reported before it is failed for it: a minute, unless
+    * configured (`BudgetVariable`), where zero fails it at once. A minute, and not at once, because a worker is kept
+    * for longer than the pool's threshold with nothing wrong in the test: by a machine that is shared or busy, and by
+    * Scala Native 0.5.13 on macOS, whose unwinder asks the kernel a question at every step (scala-native#5474), so that
+    * a test ending a run with a thousand futures to cancel, each by an exception, keeps its workers for a few hundred
+    * milliseconds. A test that is stuck is still failed, when the budget has passed.
     */
   val budgetMillis: Long = {
     val text = System.getenv(BudgetVariable)
-    val onCI = System.getenv("CI") != null
-    if text == null then if onCI then 60_000L else 0L
+    if text == null then DefaultBudgetMillis
     else
       try text.trim.toLong
       catch
         case _: NumberFormatException => throw new IllegalArgumentException(s"$BudgetVariable is not a number: $text")
   }
+
+  inline val DefaultBudgetMillis = 60_000L
 
   /** Where the reports are also written, under the build's `target`. */
   inline val Log = "target/starvation.log"
