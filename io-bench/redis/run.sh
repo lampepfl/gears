@@ -5,7 +5,7 @@
 #   io-bench/redis/run.sh [requests] [pipelined requests]
 #
 # Needs redis-server and redis-benchmark, node, a JDK, and the gears bench built:
-#   SCALA_NATIVE_NIGHTLY=1 sbt --server 'ioCapBenchJS/fullLinkJS; ioCapBenchJVM/compile; ioCapBenchNative/nativeLink'
+#   sbt 'ioCapBenchJS/fullLinkJS; ioCapBenchJVM/compile; ioCapBenchNative/nativeLink'
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -52,7 +52,7 @@ for workers in 1 4; do
 done
 for workers in 1 4; do
   for backend in pool threads; do
-    SCALA_NATIVE_NIGHTLY=1 drive "gears NIO $backend on $workers" sbt --server -batch -no-colors \
+    drive "gears NIO $backend on $workers" sbt --server -batch -no-colors \
       "ioCapBenchJVM/run --backend $backend --workers $workers --serve $(next)"
   done
 done

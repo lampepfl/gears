@@ -15,7 +15,7 @@ at a time, and 16 together (`-P 16`). It prints a line of CSV for each of `SET`,
 and the latency at the median, the 95th and the 99th percentile, in milliseconds.
 
 ```
-SCALA_NATIVE_NIGHTLY=1 sbt --server 'ioCapBenchJS/fullLinkJS; ioCapBenchJVM/compile; ioCapBenchNative/nativeLink'
+sbt 'ioCapBenchJS/fullLinkJS; ioCapBenchJVM/compile; ioCapBenchNative/nativeLink'
 io-bench/redis/run.sh > io-bench/results/<name>.csv
 ```
 

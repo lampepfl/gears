@@ -4,7 +4,8 @@
 #
 #   docker/run.sh                                          a shell
 #   docker/run.sh sbt --batch ioPollerNative/testFull      the native backend's tests, over epoll
-#   SCALA_NATIVE_NIGHTLY=1 docker/run.sh sbt --batch ioCapBenchNative/nativeLink
+#   docker/run.sh sbt --batch ioCapBenchNative/nativeLink  the bench, as a release build
+#   SCALA_NATIVE_NIGHTLY=1 docker/run.sh sbt --batch ioCapBenchNative/nativeLink   and with Scala Native's nightly
 #
 # The copy, and what sbt and coursier download, are kept in volumes between runs, so only the first is slow. The
 # host's tree is mounted read-only: nothing the container builds comes back to it. What an editor leaves in the tree
