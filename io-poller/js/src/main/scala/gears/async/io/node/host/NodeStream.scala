@@ -114,8 +114,10 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     socket.on("data", dataSeen)
   }
 
+  // What Node handed over is read whether or not the socket has closed since: Node closes one of itself once both
+  // ends have ended, at the peer's end if ours came first, and the last of what the peer sent may be held here then.
   def read(max: Int): Uint8Array | Null = {
-    val chunk = if closed then null else first
+    val chunk = first
     if chunk != null then {
       val count = math.min(max, firstLength - firstAt)
       val part = if count == firstLength then chunk else chunk.subarray(firstAt, firstAt + count)
@@ -127,7 +129,7 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
   }
 
   override def readInto(buf: ByteBuffer): Int = {
-    val chunk = if closed then null else first
+    val chunk = first
     if chunk != null then {
       val position = buf.position()
       val count = math.min(buf.remaining(), firstLength - firstAt)

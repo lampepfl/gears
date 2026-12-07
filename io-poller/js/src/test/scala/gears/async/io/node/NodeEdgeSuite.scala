@@ -32,6 +32,40 @@ class NodeEdgeSuite extends IpStreamFixture with NodeSuite {
     }
   }
 
+  // Node hands a socket's bytes over in chunks of up to 64 KiB, and the end with the last of them: a size whose last
+  // chunk is more than a read takes leaves some of it held as the socket closes.
+  for size <- List(40_000, 100_000, 433_216) do
+    test(s"what a peer sent before both ends had ended is all read, though Node closed the socket meanwhile: $size") {
+      running { io ?=>
+        val (listener, connect) = listenAndConnect(io)
+        try {
+          val (client, server) = pair(io, listener)(connect())
+          io.perform(io.ops.shutdownOutput(client)) // so that the peer's end is the second, and Node closes at it
+          val sending = Future {
+            val sent = allocate(size)
+            while sent.hasRemaining() do sent.put(sent.position().toByte)
+            sent.flip()
+            writeAll(io, server, sent)
+            io.perform(io.ops.shutdownOutput(server))
+          }
+          val buf = allocate(4096)
+          var read = 0L
+          var atEnd = false
+          while !atEnd do {
+            buf.clear()
+            io.perform(io.ops.read(client, buf))
+            if buf.position() == 0 then atEnd = true
+            else {
+              read += buf.position()
+              io.perform(io.ops.timer(1)) // a reader that does something between its reads, for a turn of Node's
+            }
+          }
+          sending.await
+          assertEquals(read, size.toLong)
+        } finally close(io, listener)
+      }
+    }
+
 }
 
 /** Addresses as text, to and from what Node takes and reports. */
