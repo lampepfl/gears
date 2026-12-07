@@ -14,7 +14,8 @@ import scala.jdk.CollectionConverters.*
   * JVM that repeats the scenarios, of which the first repeats, the warm-up, are dropped. kqueue's run as release
   * binaries, each configuration several times over. A figure is the median of what is kept.
   *
-  * sbt's server is restarted with `SCALA_NATIVE_NIGHTLY=1`, which the release builds need, and shut down at the end.
+  * sbt's server is restarted with this program's environment, and shut down at the end: with `SCALA_NATIVE_NIGHTLY=1`
+  * both sides are linked with Scala Native's nightly, and otherwise each with the release its build selects.
   */
 object Compare {
   final case class Options(
@@ -55,7 +56,8 @@ object Compare {
 
   // ---- processes
 
-  private val nightly = Map("SCALA_NATIVE_NIGHTLY" -> "1")
+  /** What sbt is told of Scala Native: its nightly if this program was asked for it, and otherwise the release. */
+  private val nightly = sys.env.get("SCALA_NATIVE_NIGHTLY").filter(_ == "1").map("SCALA_NATIVE_NIGHTLY" -> _).toMap
 
   /** Runs `command` in `dir`, and gives its exit code and its output, standard error with it. */
   private def exec(dir: File, env: Map[String, String], command: String*): (Int, String) = {
@@ -116,7 +118,7 @@ object Compare {
     Files.deleteIfExists(dir.toPath.resolve("io-bench/native/src/main/scala/gears/async/io/bench/SuspendBench.scala")): Unit
     // What this branch's bench shares between the JVM and Scala Native alone is, for a build of those two, shared.
     copyTree(bench.resolve("jvm-native"), dir.toPath.resolve("io-bench").resolve("shared"))
-    // The same Scala Native nightly on both sides: the other branch's build is told this one's.
+    // The same Scala Native nightly on both sides, if one is asked for: the other branch's build is told this one's.
     val nightlyVersion = """0\.5\.\d+-\d+-[0-9a-f]+-SNAPSHOT""".r
     val plugins = "project/plugins.sbt"
     nightlyVersion.findFirstIn(Files.readString(root.toPath.resolve(plugins))).foreach { ours =>
@@ -135,15 +137,10 @@ object Compare {
     Side(options.other, dir, git(dir, "rev-parse", "--short", "HEAD"))
   }
 
-  /** The Scala Native a side's bench is linked with, as its build resolves it: checked to be a nightly, since the
-    * release is what a build falls back to, saying nothing, when sbt is not given the environment that asks for one.
-    */
+  /** The Scala Native a side's bench is linked with, as its build resolves it. */
   private def nativeVersion(side: Side): String = {
     val listed = sbt(side.dir, "show ioCapBenchNative/libraryDependencies")
-    val version = """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
-    if !version.contains("SNAPSHOT") then
-      throw new IllegalStateException(s"${side.dir}: the bench would be linked with Scala Native $version, not a nightly")
-    version
+    """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
   }
 
   // ---- running
@@ -219,7 +216,8 @@ object Compare {
     val dirty = git(root, "status", "--porcelain", "--untracked-files=no").nonEmpty
     val other = otherSide(root, options)
     val sides = Seq(here, other)
-    // The servers may be running without the nightly plugin: each side's is started afresh, and stopped at the end.
+    // The servers may be running with another Scala Native than is asked for: each side's is started afresh, and
+    // stopped at the end.
     sides.foreach(side => exec(side.dir, Map.empty, "sbt", "-batch", "shutdown"))
     val report = new StringBuilder
     val order = mutable.LinkedHashSet[String]()

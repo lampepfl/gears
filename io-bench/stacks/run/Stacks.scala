@@ -110,20 +110,15 @@ object Stacks {
   )
 
   /** For sbt, which is run as a JVM of its own (`--server`): as the thin client of a server already running, an IDE's
-    * say, it would build with that server's environment, and so with Scala Native's release, saying nothing.
+    * say, it would build with that server's environment. It is told of Scala Native what this program was: its nightly
+    * if `SCALA_NATIVE_NIGHTLY=1`, and otherwise the release.
     */
-  private val nightly = Map("SCALA_NATIVE_NIGHTLY" -> "1")
+  private val nightly = sys.env.get("SCALA_NATIVE_NIGHTLY").filter(_ == "1").map("SCALA_NATIVE_NIGHTLY" -> _).toMap
 
-  /** The Scala Native the bench is linked with, as the build resolves it: checked to be a nightly, since the release is
-    * what a build falls back to, saying nothing, when sbt is not given the environment that asks for one.
-    */
+  /** The Scala Native the bench is linked with, as the build resolves it. */
   private def nativeVersion(root: File): String = {
     val listed = checked(root, nightly, "sbt", "--server", "-batch", "-no-colors", "show ioCapBenchNative/libraryDependencies")
-    val version =
-      """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
-    if !version.contains("SNAPSHOT") then
-      throw new IllegalStateException(s"The bench would be linked with Scala Native $version, not a nightly")
-    version
+    """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
   }
 
   /** The release binary sbt linked for the bench. */
@@ -187,7 +182,6 @@ object Stacks {
         "gears kqueue",
         threaded = true,
         () => {
-          nativeVersion(root): Unit // checked before anything is linked
           checked(root, nightly, "sbt", "--server", "-batch", "-no-colors", "ioCapBenchNative/nativeLink")
           ()
         },
@@ -393,7 +387,8 @@ object Stacks {
     val chosen = stacks(root).filter(stack => options.stacks.forall(_.contains(stack.name)))
     val commit = checked(root, Map.empty, "git", "rev-parse", "--short", "HEAD").trim
     val dirty = checked(root, Map.empty, "git", "status", "--porcelain", "--untracked-files=no").trim.nonEmpty
-    // sbt's server may be running without the nightly plugin: it is started afresh, and stopped at the end.
+    // sbt's server may be running with another Scala Native than is asked for: it is started afresh, and stopped at
+    // the end.
     val usesSbt = chosen.exists(stack => stack.name == "kqueue" || stack.name == "gears-node" || viaSbtRun(stack.name))
     if usesSbt then stopSbt(root)
     val report = new StringBuilder
