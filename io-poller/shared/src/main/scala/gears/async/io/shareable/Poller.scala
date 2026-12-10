@@ -6,11 +6,11 @@ trait Poller extends AutoCloseable {
   protected def isEmpty(): Boolean
   protected def waitForDeadline(deadlineTask: Long): Unit
 
-  /** `thread` drives the poller from now on: it is the one that calls `waitForDeadline`. */
+  /** Records `thread` as the thread currently driving this poller (the caller of `waitForDeadline`). */
   protected def drivenBy(thread: Thread): Unit = ()
 
-  /** The poller can no longer find out what is ready, and has given up trying: `failure` says why. Its owner decides
-    * what that means for the program; the poller goes on waiting for deadlines and wake-ups without it.
+  /** Called when the poller can no longer poll for readiness and has given up, passing the `failure`. The owner decides
+    * how to handle the failure while the poller continues waiting for deadlines and wake-ups without readiness polling.
     */
   protected def pollerFailed(failure: Throwable): Unit = ()
 }

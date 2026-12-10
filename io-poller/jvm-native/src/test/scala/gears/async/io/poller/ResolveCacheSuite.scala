@@ -5,7 +5,7 @@ import gears.async.io.shareable.ResolveCache
 
 import scala.concurrent.duration.*
 
-/** The shared layer's cache of resolved names, and that a resolve op is answered from it. */
+/** Tests `ResolveCache` expiration/eviction behavior and verifies that resolve operations hit the cache. */
 class ResolveCacheSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
 

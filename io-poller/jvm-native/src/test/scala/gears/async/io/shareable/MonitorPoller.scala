@@ -29,8 +29,8 @@ trait MonitorPoller extends Poller, EventSource {
     signalled = false
   }
 
-  /** Guarded by `notifier`. Whether there has been anything new since the worker last looked: a `notify` alone is lost
-    * if the worker is not yet waiting.
+  /** Guarded by `notifier`. Records whether a wake-up arrived since the worker last checked, preventing lost wake-ups
+    * when `notify` runs before `wait`.
     */
   private var signalled = false
 

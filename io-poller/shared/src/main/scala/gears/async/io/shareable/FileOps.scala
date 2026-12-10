@@ -3,22 +3,22 @@ package shareable
 
 import java.nio.ByteBuffer
 
-/** What a file's handle keeps for the reads and writes of it as a stream (`ByteStreams.read` and `write` on a file):
-  * the position they are at, which each moves on by what it read or wrote. Its positional ops leave it alone.
+/** Tracks the current stream offset for file handles used via `ByteStreams.read` and `ByteStreams.write`. Stream reads
+  * and writes advance `streamPosition` by the number of bytes transferred; positional operations leave it unchanged.
   */
 trait FilePosition extends BaseHandle {
   @volatile var streamPosition: Long = 0L
 }
 
-/** An op on an open file, which the operating system does by blocking for the disk, and so is done off the workers
-  * (`WorkOffThread`). Its call is not interrupted: a cancel or its time limit lets a call under way finish, its outcome
-  * dropped, and returns once it has, as the call has the caller's buffer. The call is made with the file's work
-  * claimed, so a closed file refuses it and a close waits for it; a file closed meanwhile fails the op, whatever the
-  * call did (see `RegularFiles`).
+/** Base class for blocking operations on an open file, executed off worker threads (`WorkOffThread`). In-flight
+  * syscalls are not interrupted: on cancellation or timeout, the operation waits for the active call to return (since
+  * it still holds the caller's buffer) and discards its result. The call runs with a work claim on the file, so closed
+  * files reject it and close waits for it; if the file begins closing while the call is in progress, the operation
+  * fails regardless of the call's result (see `RegularFiles`).
   */
 abstract class AbstractFileOp[F <: BaseHandle](file: F) extends RepeatableAbstractTimerHeapOp, WorkOffThread {
 
-  /** The op's system call, which may block, the file's work claimed. */
+  /** Executes the underlying blocking system call while holding a work claim on the file. */
   protected def call(): Unit
 
   protected final def interruptible: Boolean = false
@@ -33,16 +33,17 @@ abstract class AbstractFileOp[F <: BaseHandle](file: F) extends RepeatableAbstra
     finally file.releaseWork()
 }
 
-/** Fills the first of `bufs` that has room from a file: at `start`, going on from where it left off when performed
-  * again, or, if `start` is negative, at the file's stream position. Completes having read at least one byte, or none
-  * at the end of the file. The buffer's position moves only once the op is claimed for what was read.
+/** Reads from a file into the first buffer in `bufs` with remaining space, starting at `start` (advancing across
+  * repeated performances) or at the file's `streamPosition` when `start` is negative. Completes after reading at least
+  * one byte, or zero bytes at EOF. The buffer's position advances only after the operation is claimed for the read.
   */
 abstract class AbstractFileReadOp[F <: FilePosition](file: F, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileOp[F](file) {
   Checks.checkBuffers(bufs)
   Checks.checkFillable(bufs)
 
-  /** Reads into `buf`, moving its position, from `file` at `offset`: the bytes read, 0 at the end. May block. */
+  /** Reads from `file` at `offset` into `buf` (advancing its position). Returns bytes read, or `0` at EOF. May block.
+    */
   def _readAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var offset = start
@@ -66,14 +67,14 @@ abstract class AbstractFileReadOp[F <: FilePosition](file: F, bufs: Array[ByteBu
     if start < 0 then file.streamPosition += read else offset += read
 }
 
-/** Drains the first of `bufs` that has bytes remaining into a file, at `start` or the file's stream position, as
-  * `AbstractFileReadOp` fills one: at least one byte, or nothing if none remains.
+/** Writes the first buffer in `bufs` with remaining bytes to a file at `start` (or at `streamPosition` if `start` is
+  * negative), writing at least one byte or zero if no bytes remain.
   */
 abstract class AbstractFileWriteOp[F <: FilePosition](file: F, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileOp[F](file) {
   Checks.checkBuffers(bufs)
 
-  /** Writes from `buf`, moving its position, to `file` at `offset`: the bytes written. May block. */
+  /** Writes from `buf` (advancing its position) to `file` at `offset`. Returns bytes written. May block. */
   def _writeAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var offset = start
@@ -93,11 +94,11 @@ abstract class AbstractFileWriteOp[F <: FilePosition](file: F, bufs: Array[ByteB
       if start < 0 then file.streamPosition += written else offset += written
 }
 
-/** A read of a file as a stream into a buffer of `pool`'s, handed over through `into` as a `Received`. */
+/** Stream read from a file into a buffer leased from `pool`, delivered through `into` as a `Received`. */
 abstract class AbstractFilePooledReadOp[F <: FilePosition](file: F, pool: LendingPool, into: Slot[Received])
     extends AbstractFileOp[F](file) {
 
-  /** As `AbstractFileReadOp._readAt`. */
+  /** Same contract as `AbstractFileReadOp._readAt`. */
   def _readAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var filled: ByteBuffer | Null = null
@@ -129,26 +130,26 @@ abstract class AbstractFilePooledReadOp[F <: FilePosition](file: F, pool: Lendin
     if buf != null then pool.give(buf)
 }
 
-/** Completes once a file's written bytes have been handed to the device (`RegularFiles.sync`). */
+/** Flushes written file data to the storage device (`RegularFiles.sync`). */
 abstract class AbstractFileSyncOp[F <: BaseHandle](file: F) extends AbstractFileOp[F](file) {
 
-  /** Hands `file`'s written bytes to the device. May block. */
+  /** Flushes `file`'s written bytes to the underlying storage device. May block. */
   def _sync(file: F): Unit
 
   protected final def call(): Unit = _sync(file)
   protected final def commit(): Unit = ()
 }
 
-/** Opens a regular file, which blocks for the disk, and writes its handle into `into` once the op is claimed for it: an
-  * op cancelled or timed out meanwhile closes what was opened, which never reached the caller. Performed once.
+/** Opens a regular file (blocking off-thread) and stores its handle in `into` once claimed. If cancelled or timed out
+  * before completing, closes the newly opened handle instead of leaking it. Single-use.
   */
 abstract class AbstractOpenFileOp[F <: BaseHandle](path: String, write: Boolean, into: Slot[F])
     extends SingleUseAbstractTimerHeapOp,
       WorkOffThread {
   Checks.checkPath(path)
 
-  /** Makes a handle of the regular file at `path`, opened for writing if `write`, as `owner`'s, or throws why it could
-    * not be. May block. The op opens what this returns.
+  /** Opens the regular file at `path` (writable if `write`) and constructs a handle owned by `owner`, or throws on
+    * failure. May block. The caller opens the returned handle via `handle.open()`.
     */
   def _openFile(path: String, write: Boolean, owner: HandleOwner): F
 

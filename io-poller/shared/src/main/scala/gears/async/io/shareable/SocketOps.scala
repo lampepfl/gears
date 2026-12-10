@@ -1,17 +1,17 @@
 package gears.async.io
 package shareable
 
-/** An op that opens a handle at once, without waiting, and writes it into a slot: a listener, a datagram socket, a
-  * FIFO. Performed once. What opens it is the backend's (`_open`).
+/** Single-use immediate operation that opens a handle (such as a listener, datagram socket, or FIFO) via `_open` and
+  * stores it in `into`.
   */
 abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateOp {
 
-  /** Makes the handle, as `owner`'s, or throws why it could not be: nothing is left open by one that throws. The op
-    * opens what this returns (`BaseHandle.open`), once it is fully made.
+  /** Creates a handle owned by `owner`, or throws on failure (must not leak descriptors if it throws). The caller
+    * invokes `BaseHandle.open` on the returned handle once fully constructed.
     */
   def _open(owner: HandleOwner): K
 
-  /** Before anything is opened: an occupied slot could not take the handle. */
+  /** Validates that `into` is empty before opening the handle so it cannot leak. */
   override def onEntry(): Unit =
     super.onEntry()
     Checks.checkEmpty(into)
@@ -22,8 +22,8 @@ abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateO
     into.set(made)
 }
 
-/** An op that makes one call on an open handle, which returns at once: shutting a connection down for writing.
-  * Performed once, with the handle's work claimed, so a closed handle refuses it and a close waits for it.
+/** Single-use immediate operation that executes one non-blocking call on an open handle (e.g., write-side shutdown)
+  * while holding a work claim so closed handles reject it and close waits for it.
   */
 abstract class AbstractHandleCallOp[H <: BaseHandle](handle: H) extends ImmediateOp {
   def _call(handle: H): Unit
@@ -35,29 +35,32 @@ abstract class AbstractHandleCallOp[H <: BaseHandle](handle: H) extends Immediat
     finally handle.releaseWork()
 }
 
-/** Connects a stream socket: opened, and its connect begun without blocking, as the op is performed, after which the op
-  * waits for the socket to be writable, as a connect that is under way does. The connection is written into `into` once
-  * it is made. One that fails, is cancelled or times out first leaves the slot empty and closes the socket, which never
-  * reached the caller. Performed once.
+/** Single-use operation that connects a stream socket: opens the socket and initiates a non-blocking connect, then
+  * waits for write readiness until the connection finishes. Stores the handle in `into` on success; if it fails, is
+  * cancelled, or times out before completing, leaves `into` empty and closes the socket so it does not leak.
   */
 abstract class AbstractConnectOp[H <: ReadinessHandle](into: Slot[H])
     extends SingleUseAbstractTimerHeapOp,
       ReadyWaiting {
 
-  /** The socket as the op waits on it: one listened for where the op keeps its time limit. */
+  /** Connected socket type constrained to be monitored by this operation's `Source`. */
   type Connecting = H { type Source = AbstractConnectOp.this.Source }
 
-  /** Makes the socket, as `owner`'s, and begins connecting it, without blocking, or throws why it could not. The op
-    * opens what this returns.
+  /** Creates a socket owned by `owner` and initiates a non-blocking connect, or throws on failure. The caller invokes
+    * `open()` on the returned handle.
     */
   def _startConnect(owner: HandleOwner): Connecting
 
-  /** Whether `socket`'s connect has gone through; throws its failure if it has failed. Must not block. */
+  /** Returns `true` if `socket`'s connection completed, `false` if still in progress, or throws on failure. Must not
+    * block.
+    */
   def _finishConnect(socket: H): Boolean
 
   private var socket: H | Null = null
 
-  /** Written by whoever does the op's work, before the op is settled, and read by the performer after. */
+  /** Whether the connected handle was stored in `into`. Written before settling the operation and read by the performer
+    * afterward to decide whether to close an unpublished socket.
+    */
   private var published = false
 
   protected final def isRead: Boolean = false
@@ -86,16 +89,16 @@ abstract class AbstractConnectOp[H <: ReadinessHandle](into: Slot[H])
         catch case _: java.io.IOException => ()
 }
 
-/** Accepts one connection on a listener: the one at the head of its queue of pending connections, waiting for one while
-  * there is none. Accepts performed at once on one listener take turns (see `WaiterQueue`).
+/** Accepts one pending connection from `listener`, waiting if none is queued. Concurrent accepts on the same listener
+  * take turns in FIFO order (see `WaiterQueue`).
   */
 abstract class AbstractAcceptOp[L <: ReadinessHandle, C <: BaseHandle](
     listener: L,
     into: Slot[C]
 ) extends AbstractReadinessOp[L](listener) {
 
-  /** A connection pending on `listener`, accepted, as its listener's run's, or null if there is none. Must not block.
-    * The op opens what this returns.
+  /** Non-blocking accept of one pending connection on `listener` (owned by the listener's run), or `null` if none is
+    * pending. The caller invokes `open()` on the returned handle.
     */
   def _accept(listener: L): C | Null
 
@@ -114,7 +117,7 @@ abstract class AbstractAcceptOp[L <: ReadinessHandle, C <: BaseHandle](
       Moved(1)
 }
 
-/** Accepts the connections pending on a listener, at most `max`: at least one, waiting while there is none. */
+/** Accepts at least one and up to `max` pending connections from `listener`, waiting if none is queued. */
 abstract class AbstractAcceptAllOp[
     L <: ReadinessHandle,
     C <: BaseHandle: scala.reflect.ClassTag
@@ -125,7 +128,7 @@ abstract class AbstractAcceptAllOp[
 ) extends AbstractReadinessOp[L](listener) {
   if max <= 0 then throw new IllegalArgumentException(s"max must be positive, not $max")
 
-  /** As `AbstractAcceptOp._accept`. */
+  /** Same contract as `AbstractAcceptOp._accept`. */
   def _accept(listener: L): C | Null
 
   protected final def isRead: Boolean = true

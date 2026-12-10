@@ -10,19 +10,19 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.control.NonFatal
 
-/** The threads that work which may block runs on, off the workers: blocking code, the file calls, name lookups. As many
-  * as there is work for at once, each kept a while for the next.
+/** Unbounded cached thread pool for blocking operations (user blocking code, file I/O, DNS lookups) kept off worker
+  * threads. Grows on demand and keeps idle threads alive for reuse.
   */
 object BlockingPool {
 
-  /** How long a thread with no work waits for some before it ends. */
+  /** Idle timeout in milliseconds before an unused pool thread terminates. */
   inline val IdleMillis = 60_000L
 
   private val queue = new java.util.concurrent.LinkedBlockingQueue[Runnable]()
 
-  /** The threads waiting for work that no task has claimed yet: `execute` claims one, or starts a thread if there is
-    * none, so that there is a thread for each task. A task is queued, not handed over: whoever gives it does not wait
-    * for the thread that takes it, and a thread that finds the next task queued does not sleep between them.
+  /** Number of idle threads not yet claimed by a submitted task. `execute` claims an idle thread or spawns a new one so
+    * every task has a thread available. Tasks are queued rather than handed off synchronously so callers never block
+    * and threads can pick up queued tasks immediately without sleeping.
     */
   private val idle = AtomicInteger(0)
   private val count = AtomicInteger(0)
@@ -52,8 +52,8 @@ object BlockingPool {
       task = next()
   }
 
-  /** The next task, waited for: null once none has come for `IdleMillis`, unless one claimed this thread meanwhile,
-    * which is then on its way.
+  /** Waits up to `IdleMillis` for the next task. Returns `null` on timeout unless a task already claimed this thread
+    * and is about to arrive.
     */
   private def next(): Runnable | Null = {
     idle.incrementAndGet()
@@ -72,49 +72,51 @@ object BlockingPool {
   }
 }
 
-/** An op whose work may block, and so is done on a thread of `BlockingPool`'s while its performer waits. Once the work
-  * is done, its thread claims the op, as a firing timer or a ready handle does: only then is what it made written where
-  * the caller sees it (`commit`), and the op completed, on the performer's own worker, which resumes it there. An op
-  * that was cancelled or timed out first is not claimed, so nothing is written after either, and what the work made is
-  * dropped (`discard`).
+/** Mixin for an operation whose work may block and therefore runs on a `BlockingPool` thread while the performer waits.
+  * When `work` finishes, the pool thread attempts to claim the operation: if claimed, it exposes the result to the
+  * caller via `commit` and completes the operation on the performer's worker; if the operation was already cancelled or
+  * timed out, `commit` is skipped and `discard` cleans up any produced resource.
   *
-  * A cancel or the time limit settles the op at once, as for any op. What becomes of the work is then its own kind's:
-  * work not yet begun is skipped; work under way is interrupted if it is `interruptible`; and if the performer `waits`
-  * for it, `perform` returns only once the work has, so that what the work was lent, a buffer for one, is the caller's
-  * again.
+  * Cancellation or timeout settles the operation immediately. Work not yet started is skipped; in-flight work is
+  * interrupted if `interruptible` is `true`; and if `waits` is `true`, `perform` waits for in-flight work to return
+  * before returning to the caller (ensuring borrowed resources such as buffers are no longer in use).
   */
 trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
 
-  /** The work, on a pool thread, which may block. What it makes it keeps to itself until `commit`. */
+  /** Performs the blocking work (on a pool or caller thread), holding any produced result privately until `commit`. */
   protected def work(): Unit
 
-  /** Before the work is handed to any thread, on the performer's: does it here and now if that takes no blocking, as an
-    * answer kept from the last time does, and says whether it did. What it made is then the caller's at once
-    * (`commit`), and the op is done as it was tried, with nothing to wait for.
+  /** Fast-path hook run on the performer's thread before dispatching work. If the operation can complete without
+    * blocking (for example, from a cache hit), performs it and returns `true`; the caller then invokes `commit` and
+    * returns immediately.
     */
   protected def workWithoutBlocking(): Boolean = false
 
-  /** After `work`, on its thread, with the op claimed: what the work made becomes the caller's. */
+  /** Called on the executing thread after `work` succeeds and the operation is claimed, publishing the result to the
+    * caller.
+    */
   protected def commit(): Unit
 
-  /** After `work`, on its thread, the op having been settled otherwise meanwhile: what the work made is dropped. */
+  /** Called on the executing thread after `work` succeeds if the operation was already settled (cancelled or timed
+    * out), to release any produced resource.
+    */
   protected def discard(): Unit = ()
 
-  /** The handle the work is done on, if any: it must be the performing pool's run's. */
+  /** The handle this operation acts on (if any), validated against the performing pool's `HandleOwner`. */
   protected def worksOn: BaseHandle | Null = null
 
-  /** The performing pool's, for work that opens a handle: set as the op is performed, before its work begins. */
+  /** The performing pool's `HandleOwner` (for operations that open handles), set before `work` starts. */
   @volatile private var performerOwner: HandleOwner | Null = null
 
   protected final def owner: HandleOwner = performerOwner.nn
 
-  /** Whether work under way is interrupted when the op is cancelled or times out, as blocking code is. */
+  /** Whether in-flight work should be interrupted on cancellation or timeout (e.g., for user blocking code). */
   protected def interruptible: Boolean
 
-  /** Whether an op that was cancelled or timed out waits for work under way to return before its `perform` does. */
+  /** Whether cancellation or timeout must wait for in-flight work to finish before returning from `perform`. */
   protected def waits: Boolean
 
-  /** One performance's work, as the pool runs it. */
+  /** Tracks a single off-thread execution of `work` on `BlockingPool`. */
   private final class Run(worker: Worker) extends Runnable {
     private inline val Pending = 0
     private inline val Running = 1
@@ -159,8 +161,8 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
         }
         if waiting != null then waiting.complete(Success(())): Unit
 
-    /** The op was settled otherwise: work not begun is skipped, and work under way interrupted if `interrupt`. Whether
-      * the work is, or was, under way.
+    /** Stops this run after external settlement: skips work that has not started and interrupts running work if
+      * `interrupt` is `true`. Returns `true` if work has already started (or finished).
       */
     def stop(interrupt: Boolean): Boolean =
       if state.compareAndSet(Pending, Skipped) then false
@@ -172,7 +174,7 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
           }
         true
 
-    /** Waits for the work to have returned, whatever the performer's group says: it is why the performer waits. */
+    /** Uncancellably waits until `work` has returned (used when `waits` is `true`). */
     def awaitReturned()(using async: Async): Unit =
       val w = synchronized {
         var p: Future.Promise[Unit] | Null = null
@@ -184,8 +186,8 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
       if w != null then w.awaitResult(using async.withGroup(CompletionGroup.Unlinked)): Unit
   }
 
-  /** Hands the work to the pool and waits for the op's outcome. `worker` is the performer's: it keeps the op's time
-    * limit, and is where the op is completed once its work is done.
+  /** Submits `work` to `BlockingPool` and waits for completion. `worker` tracks any deadline and receives completion
+    * once `work` finishes.
     */
   final def performOffThread(worker: Worker & Source)(using Async): Unit =
     val owner = worker.handleOwner
@@ -206,8 +208,8 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
         if run.stop(interruptible) && waits then run.awaitReturned()
         throw stopped
 
-  /** One performance's work, done on the performer's own thread (see `performOnCaller`): what cancels it, and what its
-    * time limit does.
+  /** Coordinates a single in-thread execution of `work` (see `performOnCaller`), handling cancellation and timeout
+    * interrupts.
     */
   private final class Here(thread: Thread) extends gears.async.Cancellable {
     private var running = false // guarded by this run's monitor
@@ -238,23 +240,22 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
     private def interruptWork(): Unit =
       if interruptible then synchronized { if running then thread.interrupt() }
 
-    /** The performer's group is cancelled: the op is settled as cancelled, unless its work is done, and the work
-      * interrupted.
-      */
+    /** Handles group cancellation: settles the operation as cancelled (unless already finished) and interrupts work. */
     def cancel(): Unit = if cancelByPerformer() then interruptWork()
 
-    /** The op's time limit is up: it is settled as timed out, unless its work is done, and the work interrupted. */
+    /** Handles deadline expiration: settles the operation as timed out (unless already finished) and interrupts work.
+      */
     def expire(): Unit =
       if claimAtDeadline() then
         timerWakeup(System.nanoTime())
         interruptWork()
   }
 
-  /** As `performOffThread`, for a performer whose own thread may block, as a virtual thread may: the work is done here
-    * and now, with no thread to hand it to and none to be woken by. A cancel or the time limit still settles the op at
-    * once and interrupts work that is `interruptible`, but the performer, being the one at work, returns only once the
-    * work has. So an op that does not wait for its work (`waits`) is handed to the pool all the same, since here it
-    * could not leave it behind. `worker` fires the op's time limit.
+  /** Like `performOffThread`, for a performer running on a thread that may safely block (such as a virtual thread):
+    * executes `work` directly on the caller's thread without thread handoff. Cancellation or timeout still settles the
+    * operation immediately and interrupts `interruptible` work, but the caller cannot return until `work` returns.
+    * Operations with `waits == false` therefore fall back to `performOffThread` so they can return immediately without
+    * waiting for `work`. `worker` fires any configured deadline.
     */
   final def performOnCaller(worker: Worker & Source)(using async: Async): Unit =
     if !waits then performOffThread(worker)
@@ -275,16 +276,13 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
       finally if limit != null then limit.cancel()
       parkUntilSettled() // settled by now: this returns its outcome, or throws it
 
-  /** As `performOnCaller`, for a performer on a worker's own thread, which must not block it: the thread first steps
-    * out of the worker, which another thread takes over (`Worker.stepOut`), does the work, and the performer then comes
-    * back to the worker (`Worker.comeBack`). The work is not handed to another thread, nor waited for by one: what is
-    * handed over is the worker.
+  /** Like `performOnCaller`, for a performer running on a worker thread that must not be blocked: the thread steps out
+    * of the worker (handing the worker over to a replacement thread via `Worker.stepOut`), runs `work` directly, and
+    * then rejoins via `Worker.comeBack`.
     *
-    * That is done when the worker has nothing else to run, and would only have waited for the work: the work begins at
-    * once, with no thread woken to do it, and the worker's own waiting is the other thread's. A worker with other tasks
-    * to run gives the work to the pool as before, and goes on with them itself: handing the worker over for each of
-    * many blocking ops under way at once would move it from thread to thread, where the pool takes them a batch at a
-    * time. So does an op that does not wait for its work, and a worker with no thread to hand over to.
+    * This fast path is used only when the worker has no other queued work (so work starts immediately without waking a
+    * thread for it). If the worker has other tasks, if `waits` is `false`, or if no replacement thread is available,
+    * this falls back to `performOffThread`.
     */
   final def performInPlace(worker: Worker & Source)(using async: Async): Unit =
     if !waits || worker.hasOtherWork then performOffThread(worker)
@@ -312,7 +310,9 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
         parkUntilSettled() // settled by now: this returns its outcome, or throws it
 }
 
-/** Blocking code as an op (`Blocking.blocking`): interrupted by a cancel or its time limit, which wait for it. */
+/** Operation wrapping arbitrary blocking code (`Blocking.blocking`): interrupted on cancellation or timeout, and waits
+  * for the body to return.
+  */
 abstract class AbstractBlockingOp(body: () => Unit) extends SingleUseAbstractTimerHeapOp, WorkOffThread {
   protected final def interruptible: Boolean = true
   protected final def waits: Boolean = true
@@ -320,7 +320,7 @@ abstract class AbstractBlockingOp(body: () => Unit) extends SingleUseAbstractTim
   protected final def commit(): Unit = ()
 }
 
-/** As `AbstractBlockingOp`, with the code's value written into `into` once the op is claimed for it. */
+/** Like `AbstractBlockingOp`, writing the returned value into `into` once the operation is claimed. */
 abstract class AbstractBlockingValueOp[A <: AnyRef](body: () => A, into: Slot[A])
     extends SingleUseAbstractTimerHeapOp,
       WorkOffThread {
@@ -336,19 +336,19 @@ abstract class AbstractBlockingValueOp[A <: AnyRef](body: () => A, into: Slot[A]
   protected final def commit(): Unit = into.set(value.nn)
 }
 
-/** Resolves a host name (`Resolving.resolve`), which blocks, so off the workers. A lookup can't be interrupted, and
-  * nothing of the caller's is lent to it: a cancel or the time limit is delivered at once, the lookup running on to its
-  * end with its result dropped. Performed once.
+/** Single-use operation that resolves a host name off-thread (`Resolving.resolve`). Lookups cannot be interrupted and
+  * borrow no caller buffers, so cancellation or timeout completes immediately while the background lookup finishes and
+  * discards its result.
   *
-  * A name that was looked up a little while ago is answered from `ResolveCache`, on the performer's own thread, with no
-  * lookup: what a lookup finds is kept there, whether or not the op that asked was still waiting for it.
+  * Recent lookups are served immediately on the performer's thread from `ResolveCache`. Lookup results are cached even
+  * if the requesting operation was already cancelled or timed out.
   */
 abstract class AbstractResolveOp(host: String, into: Slot[List[IpAddress]])
     extends SingleUseAbstractTimerHeapOp,
       WorkOffThread {
   Checks.checkHost(host)
 
-  /** Every address of `host`, each once, or an `IOException` saying why there is none. May block. */
+  /** Resolves `host` to a deduplicated list of addresses, or throws `IOException` on failure. May block. */
   def _lookup(host: String): List[IpAddress]
 
   private var found: List[IpAddress] = Nil

@@ -16,8 +16,8 @@ import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.util.concurrent.atomic.AtomicInteger
 
-/** What the suites of a handle's state are run over: a handle whose cleanup is counted, an event source that counts
-  * what it is asked, and an op that records what is done with it.
+/** Shared test doubles for handle-state suites: a handle that counts cleanup calls, a fake `EventSource` that counts
+  * listener calls, and a fake `ReadinessOp` that records readiness callbacks.
   */
 trait HandleStateFixtures { self: munit.FunSuite =>
 

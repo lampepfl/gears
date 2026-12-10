@@ -4,8 +4,8 @@ import gears.async.io.Slot
 
 abstract class ImmediateOp extends SingleUseAbstractTimerHeapOp, TimeoutOnWake {
 
-  /** Does the op, at once. `owner` is the performing pool's: what a handle it opens belongs to, and a handle it uses
-    * must.
+  /** Executes the operation immediately. `owner` is the performing pool's `HandleOwner`, which owns any handle opened
+    * here and against which existing handles must be validated.
     */
   def perform(owner: HandleOwner): Unit
 }
@@ -15,11 +15,11 @@ abstract class AbstractCloseOp(val handle: BaseHandle)
       TimeoutOnWake,
       CloseListener {
 
-  /** The performer's worker keeps the op's time limit. */
+  /** Event source type of the performing worker, which tracks this operation's timeout. */
   type Source <: EventSource
 
-  /** Closes the handle, which is done at once unless work claimed on it is under way: then, or with a time limit to
-    * keep, the performer waits. `self` is the performer's worker.
+  /** Closes the handle immediately unless claimed work is still in progress, in which case the caller waits (respecting
+    * any configured timeout on `self`).
     */
   final def performClose(self: Source)(using gears.async.Async): Unit =
     self.handleOwner.check(handle)
@@ -30,8 +30,8 @@ abstract class AbstractCloseOp(val handle: BaseHandle)
     if !pollClose() then shouldWait = true
     if shouldWait then parkUntilSettled()
 
-  /** Whether the handle is closed already. If not, work claimed on it is still under way, and the last of it to be
-    * released closes the handle and tells this op, its one owner.
+  /** Requests closing the handle and returns `true` if it closed immediately. Otherwise, claimed work is still in
+    * progress; the last work release will close the handle and notify this operation.
     */
   final def pollClose(): Boolean =
     if handle.requestClose() then true
@@ -39,23 +39,24 @@ abstract class AbstractCloseOp(val handle: BaseHandle)
       handle.onClosed(this)
       false
 
-  /** The op is performed once, so this can only be for the performance that waits; it may by then have been cancelled
-    * or timed out, and the handle closes all the same.
+  /** Callback invoked when asynchronous handle closing finishes. Since this operation is single-use, this corresponds
+    * to the waiting performance; if it was already cancelled or timed out, the handle still closes normally.
     */
   final def handleClosed(): Unit =
     if claimAtCloseFire() then completeFromCloseFire(WorkpoolScheduler.SuccessUnit)
 }
 
-/** Opens a pipe and writes its ends into two slots. Performed once. What opens it is the backend's (`_pipe`). */
+/** Single-use operation that opens a pipe via `_pipe` and stores its read and write ends in `readSlot` and `writeSlot`.
+  */
 abstract class AbstractMakePipeOp[R <: BaseHandle, W <: BaseHandle](readSlot: Slot[R], writeSlot: Slot[W])
     extends ImmediateOp {
 
-  /** Makes a pipe, as `owner`'s: its read end and its write end. Nothing is left open by one that throws. The op opens
-    * what this returns.
+  /** Creates a pipe owned by `owner` and returns `(readEnd, writeEnd)`. Must not leak descriptors if it throws. The
+    * caller invokes `open()` on both returned handles.
     */
   def _pipe(owner: HandleOwner): (R, W)
 
-  /** Before anything is opened: an occupied slot could not take its end. */
+  /** Validates that both slots are empty before opening the pipe so neither end can leak. */
   override def onEntry(): Unit =
     super.onEntry()
     if !readSlot.isEmpty || !writeSlot.isEmpty then throw new IllegalArgumentException("A pipe needs two empty slots")

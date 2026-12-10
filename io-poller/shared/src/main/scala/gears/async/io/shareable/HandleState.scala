@@ -2,8 +2,8 @@ package gears.async.io.shareable
 
 import java.util.concurrent.atomic.AtomicLong
 
-/** A handle's state and the work claimed on it, in one word, so that each changes with regard to the other in one step:
-  * the state in the top byte, and in the 56 bits below it the count of the work now claimed.
+/** Packs a handle's lifecycle state and in-flight work count into a single 64-bit word so both can be updated
+  * atomically: the state occupies the top byte and the claimed work count occupies the lower 56 bits.
   */
 object HandleState:
   inline val UnenteredState = 0
@@ -21,7 +21,7 @@ object HandleState:
 
   private inline val StateShift = 56
 
-  /** The most work that can be claimed at once, and the mask of its count in the word. */
+  /** Maximum concurrent work claims and bitmask for extracting the claim count from the packed word. */
   inline val MaxClaimed = 0x00ffffffffffffffL
 
   private inline def stateOf(word: Long): Int = (word >>> StateShift).toInt
@@ -33,10 +33,10 @@ object HandleState:
 
     final def getState: State = stateOf(word.get()).asInstanceOf[State]
 
-    /** How much work is claimed on the handle now. */
+    /** Current number of active work claims on this handle. */
     final def claimedWork: Long = claimedOf(word.get())
 
-    /** Moves from `expected` to `newState`, whatever work is claimed, which stays as it is. */
+    /** Atomically transitions the state from `expected` to `newState` while preserving the claimed work count. */
     final def compareAndSetState(expected: State, newState: State): Boolean =
       var result = false
       var done = false
@@ -48,7 +48,9 @@ object HandleState:
           done = true
       result
 
-    /** Claims work if the handle is open: the state it was found in, which is `OpenState` if the work was claimed. */
+    /** Atomically increments the claimed work count if the handle is open. Returns the observed state (`OpenState` if
+      * the claim succeeded).
+      */
     protected final def claimIfOpen(): State =
       var found: Int = UnenteredState
       var done = false
@@ -60,8 +62,8 @@ object HandleState:
         else done = word.compareAndSet(current, current + 1)
       found.asInstanceOf[State]
 
-    /** Gives back work claimed with `claimIfOpen`, which a handle that has begun to close still lets its work do:
-      * whether that was the last of a closing handle's, for the caller then to close it.
+    /** Releases a work claim acquired with `claimIfOpen` (allowed even while closing). Returns `true` if the handle is
+      * closing and this was the last claim, indicating the caller must finish closing the handle.
       */
     protected final def releaseClaimed(): Boolean =
       var last = false
@@ -75,8 +77,9 @@ object HandleState:
           done = true
       last
 
-    /** Begins the close of an open handle: the state it was found in, and, if that was `OpenState`, whether no work was
-      * claimed, for the caller then to close it; otherwise the last work to be released does.
+    /** Transitions an open handle to `ClosingState`. Returns the observed state and, if it was `OpenState`, whether no
+      * work was claimed (`idle = true`, meaning the caller closes it immediately; otherwise the last `releaseClaimed`
+      * does).
       */
     protected final def beginClose(): (found: State, idle: Boolean) =
       var found: Int = UnenteredState

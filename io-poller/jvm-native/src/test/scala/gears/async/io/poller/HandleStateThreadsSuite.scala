@@ -16,8 +16,8 @@ import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.util.concurrent.atomic.AtomicInteger
 
-/** A handle's state against threads, its close and the work claimed on it raced, and its ops' typing against a poller
-  * of a pool's: where there are threads.
+/** Multithreaded tests for `HandleState` (racing close against claimed work) and `ReadinessHandle`/`EventSource` typing
+  * on JVM and Scala Native.
   */
 class HandleStateThreadsSuite extends munit.FunSuite, HandleStateFixtures {
 

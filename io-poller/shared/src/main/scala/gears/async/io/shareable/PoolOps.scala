@@ -4,46 +4,45 @@ import gears.async.Async
 
 import java.io.IOException
 
-/** The event source of a worker of a pool backend, whichever the backend: a selector on the JVM, the system's event
-  * queue on Scala Native. A backend's own source type is what its handles are listened for by and its ops wait on.
+/** Base event source for a pool backend worker (a `Selector` on the JVM, or kqueue/epoll on Scala Native).
   *
-  * It has what such a source does once its queue has failed for good (`giveUp`): it waits without it, parked until its
-  * deadline or a wake-up, so that the worker still fires its timers and runs what it is given, and the program can
-  * unwind. No handle is reported ready from then on.
+  * Also handles permanent poll failure via `giveUp`: once given up, the worker parks directly until its next deadline
+  * or wake-up instead of polling, allowing timers and tasks to keep running so the program can unwind cleanly (no
+  * further readiness events are reported).
   */
 trait PoolSource extends Poller, EventSource {
 
   @volatile private var gaveUp = false
 
-  /** Whether the queue has been given up. */
+  /** Whether the underlying event queue has permanently failed and been abandoned. */
   protected final def hasGivenUp: Boolean = gaveUp
 
-  /** The worker's thread, once it drives this: what a wake-up unparks when there is no queue to wake. */
+  /** Thread currently driving this poller; unparked on wake-up when operating without an event queue. */
   @volatile private var waitingThread: Thread | Null = null
 
   override protected def drivenBy(thread: Thread): Unit = waitingThread = thread
 
-  /** Gives the queue up, and tells the source's owner why (`pollerFailed`). Once. */
+  /** Marks the event queue as permanently failed and notifies the owner via `pollerFailed` (once). */
   protected final def giveUp(failure: IOException): Unit = {
     gaveUp = true
     pollerFailed(failure)
   }
 
-  /** Wakes the worker where it waits without its queue. */
+  /** Unparks the worker thread when waiting without an event queue. */
   protected final def wakeWaiting(): Unit = {
     val thread = waitingThread
     if thread != null then java.util.concurrent.locks.LockSupport.unpark(thread)
   }
 
-  /** Waits without the queue: at most `timeout` nanoseconds, not at all if that is 0, and until woken if it is
-    * negative.
+  /** Parks the worker thread without an event queue: returns immediately if `timeout == 0`, parks for up to `timeout`
+    * nanoseconds if positive, or parks indefinitely until woken if negative.
     */
   protected final def waitWithoutQueue(timeout: Long): Unit =
     if timeout > 0 then java.util.concurrent.locks.LockSupport.parkNanos(this, timeout)
     else if timeout < 0 then java.util.concurrent.locks.LockSupport.park(this)
 }
 
-/** A worker of a pool backend: it performs its backend's ops, each as its kind is performed (`OpPerformer`). */
+/** Worker for a pool backend that executes backend operations via `OpPerformer`. */
 abstract class PoolOpWorker[S <: PoolSource](id: Int, owner: HandleOwner) extends Worker(id, owner), OpPerformer[S] {
   self: S =>
   type Op <: BackendOp[S]

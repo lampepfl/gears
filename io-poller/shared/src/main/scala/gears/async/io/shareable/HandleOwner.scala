@@ -1,12 +1,13 @@
 package gears.async.io
 package shareable
 
-/** What a run's handles belong to: its pool has one, and every handle is made with the one of the pool whose op opened
-  * it. It holds the handles that are open, which it closes when the run ends, so that nothing a program forgot to close
-  * outlives its run; and it is what an op is checked against as it is performed, since a handle is its run's. The types
-  * say so only to a program written against an interface, whose handles are path-dependent on its `Io`: with the
-  * backend known, every run's ops are the one object, and a handle passes from run to run with no cast. So the check is
-  * made as the op is performed.
+/** Tracks ownership of all open handles belonging to a single `Io.run` session. Each pool creates one `HandleOwner` and
+  * assigns it to every handle opened during the run. When the run ends, `closeAll` closes any handles left open so none
+  * outlive the run.
+  *
+  * Operations also verify handle ownership against this owner at runtime: path-dependent `Io#Handle` types prevent
+  * cross-run handle misuse for generic code, but code working directly with a concrete backend shares a single ops
+  * object across runs, making a runtime check necessary.
   */
 final class HandleOwner {
   private val open: java.util.Set[AbstractBaseHandle] =
@@ -16,12 +17,12 @@ final class HandleOwner {
 
   private[shareable] def closed(handle: AbstractBaseHandle): Unit = open.remove(handle): Unit
 
-  /** Refuses `handle` if it is another run's: for an op about to be performed by this one's pool. */
+  /** Throws an exception if `handle` does not belong to this run. */
   inline def check(handle: BaseHandle): Unit =
     if handle.owner ne this then throw HandleOwner.foreign(handle)
 
-  /** Closes what is still open: for a pool as it shuts down, its program having ended, so that nothing of its own is
-    * under way on them. A handle carried out of the run is a closed handle to whoever uses it next.
+  /** Closes all remaining open handles when the pool shuts down after the program finishes. Any handle that escaped the
+    * run appears closed to subsequent operations.
     */
   def closeAll(): Unit =
     open.toArray(new Array[AbstractBaseHandle](0)).foreach { handle =>
