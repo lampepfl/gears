@@ -12,8 +12,8 @@ import scala.scalanative.unsigned.*
 import PosixErr.cError
 
 /** Helpers for opening non-blocking POSIX file descriptors (regular files, FIFOs, and pipes). Configures write ends of
-  * pipes and FIFOs so writing after the reader closes returns `EPIPE` instead of terminating the process with
-  * `SIGPIPE` (using `F_SETNOSIGPIPE` on macOS, or ignoring `SIGPIPE` process-wide via `SigPipe` elsewhere).
+  * pipes and FIFOs so writing after the reader closes returns `EPIPE` instead of terminating the process with `SIGPIPE`
+  * (using `F_SETNOSIGPIPE` on macOS, or ignoring `SIGPIPE` process-wide via `SigPipe` elsewhere).
   */
 object Descriptors {
 

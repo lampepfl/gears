@@ -64,8 +64,7 @@ trait WaitableHandle extends BaseHandle, shareable.AbstractReadinessHandle {
   /** Detaches listening after a single idle report so streams without readers stop pulling data into memory. */
   override protected[io] def idleReportsLimit: Int = 1
 
-  /** Reports read (`read = true`) or write (`read = false`) readiness to `HandleReadiness`, waking waiting
-    * operations.
+  /** Reports read (`read = true`) or write (`read = false`) readiness to `HandleReadiness`, waking waiting operations.
     */
   protected final def ready(read: Boolean): Unit = readiness(read).report(NodeSource, shareable.ReadinessOp.Unknown)
 }

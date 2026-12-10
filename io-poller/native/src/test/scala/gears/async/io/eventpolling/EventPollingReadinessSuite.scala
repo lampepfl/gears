@@ -18,8 +18,7 @@ import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 import scala.util.Failure
 
-/** Tests waiting pipe reads and writes on the native event poller, including timeout, cancellation, and handle
-  * close.
+/** Tests waiting pipe reads and writes on the native event poller, including timeout, cancellation, and handle close.
   */
 class EventPollingReadinessSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds

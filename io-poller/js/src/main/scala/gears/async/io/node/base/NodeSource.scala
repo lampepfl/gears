@@ -43,8 +43,7 @@ object NodeSource extends shareable.BinaryTimerHeap, shareable.EventSource, shar
   protected[io] def performBlocking(work: shareable.BackendOp.OffThread[NodeSource.type])(using Async): Unit =
     throw new UnsupportedOperationException("The Node.js backend has no op that blocks")
 
-  /** Fast-paths already-due timers without registering them on the heap; otherwise delegates to
-    * `super.performTimed`.
+  /** Fast-paths already-due timers without registering them on the heap; otherwise delegates to `super.performTimed`.
     */
   override protected[io] def performTimed(timed: shareable.BackendOp.Timed[NodeSource.type])(using Async): Unit =
     timed match {

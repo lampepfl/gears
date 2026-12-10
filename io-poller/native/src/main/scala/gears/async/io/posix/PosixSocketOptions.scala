@@ -4,8 +4,8 @@ package posix
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.sys.socket
 
-/** Maps Gears `SocketOption`s to POSIX `setsockopt`/`getsockopt` calls. When `ipv6` is `true` (dual-stack IPv6
-  * socket), IPv6 don't-fragment options are used and apply to IPv4-mapped traffic as well.
+/** Maps Gears `SocketOption`s to POSIX `setsockopt`/`getsockopt` calls. When `ipv6` is `true` (dual-stack IPv6 socket),
+  * IPv6 don't-fragment options are used and apply to IPv4-mapped traffic as well.
   */
 object PosixSocketOptions {
 

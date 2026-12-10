@@ -5,8 +5,7 @@ import scala.scalajs.js
 /** Node.js global functions lacking built-in Scala.js facades. */
 private[node] object NodeGlobals {
 
-  /** Schedules `body` via Node's `setImmediate` (next event-loop turn after I/O); returns the handle for
-    * cancellation.
+  /** Schedules `body` via Node's `setImmediate` (next event-loop turn after I/O); returns the handle for cancellation.
     */
   def setImmediate(body: js.Function0[Unit]): js.Dynamic = js.Dynamic.global.setImmediate(body)
 

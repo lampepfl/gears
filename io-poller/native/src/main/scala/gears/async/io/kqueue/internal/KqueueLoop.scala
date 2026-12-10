@@ -211,8 +211,8 @@ object KqueueLoop {
     polled(polledEvents)
   }
 
-  /** Polls with a zero timeout and no marker trigger: returns immediately if events are ready, otherwise incurs the
-    * OS zero-timeout return latency (~12us on macOS) which can catch imminent events cheaply before sleeping.
+  /** Polls with a zero timeout and no marker trigger: returns immediately if events are ready, otherwise incurs the OS
+    * zero-timeout return latency (~12us on macOS) which can catch imminent events cheaply before sleeping.
     */
   def pollEventsBriefly(kq: Int, events: EventQueue, nEvents: Int): Int =
     polled(KqueueUnblocked.kevent(kq, null, 0, events, nEvents, zeroTimeout))

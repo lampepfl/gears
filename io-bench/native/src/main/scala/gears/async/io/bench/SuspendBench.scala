@@ -9,8 +9,8 @@ import gears.async.io.eventpolling.EventPollingBackend
 import scala.scalanative.runtime.Continuations
 
 /** Microbenchmarks measuring single-threaded suspension overhead on Scala Native layer by layer: raw runtime
-  * continuations at various stack depths, `Future`/`Async.await` ping-pong, waiting zero-delay timers, and
-  * fast-path non-suspending operations. Invoked via `BenchMain suspend [--rounds N]`.
+  * continuations at various stack depths, `Future`/`Async.await` ping-pong, waiting zero-delay timers, and fast-path
+  * non-suspending operations. Invoked via `BenchMain suspend [--rounds N]`.
   */
 object SuspendBench {
 

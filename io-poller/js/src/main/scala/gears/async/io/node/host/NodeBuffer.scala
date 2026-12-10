@@ -153,8 +153,7 @@ private[node] object NodeBuffer {
   /** Copies `count` bytes from the start of `chunk` into `buf` (caller ensures `buf` has room). */
   def fillFrom(buf: ByteBuffer, chunk: Uint8Array, count: Int): Unit = if count > 0 then put(buf, chunk, 0, count)
 
-  /** Copies `chunk` into `bufs` in order, filling each to its limit before advancing (caller ensures sufficient
-    * room).
+  /** Copies `chunk` into `bufs` in order, filling each to its limit before advancing (caller ensures sufficient room).
     */
   def fill(bufs: Array[ByteBuffer], chunk: Uint8Array): Unit = {
     var from = 0
@@ -187,8 +186,7 @@ private[node] object NodeBuffer {
     chunk
   }
 
-  /** Copies the first `n` bytes of `bufs` in order into a freshly allocated `Uint8Array` without advancing
-    * positions.
+  /** Copies the first `n` bytes of `bufs` in order into a freshly allocated `Uint8Array` without advancing positions.
     */
   def copy(bufs: Array[ByteBuffer], n: Int): Uint8Array = {
     val chunk = NodeGlue.allocate(n)

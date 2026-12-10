@@ -54,8 +54,7 @@ private[node] object NodeLoop {
 
   // ---- The one timer
 
-  /** Singleton `NodeSource` holding all timers and deadlines for the backend (timers, op timeouts, FIFO poll
-    * delays).
+  /** Singleton `NodeSource` holding all timers and deadlines for the backend (timers, op timeouts, FIFO poll delays).
     */
   val timers: NodeSource.type = NodeSource
   timers.rearm = () => rearm()

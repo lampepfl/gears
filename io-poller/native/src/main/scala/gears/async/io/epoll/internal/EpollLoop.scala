@@ -83,8 +83,7 @@ object EpollLoop {
   private def interest(read: Boolean, write: Boolean): Int =
     (if read then In | ReadHangUp else 0) | (if write then Out else 0) | EdgeTriggered
 
-  /** Adds an edge-triggered epoll registration for `fd` (read, write, or both); triggers immediately if already
-    * ready.
+  /** Adds an edge-triggered epoll registration for `fd` (read, write, or both); triggers immediately if already ready.
     */
   def add(ep: Int, fd: Int, read: Boolean, write: Boolean): Unit =
     if control(ep, Add, fd, interest(read, write)) < 0 then

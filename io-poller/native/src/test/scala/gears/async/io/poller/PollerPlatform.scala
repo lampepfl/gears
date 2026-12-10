@@ -9,8 +9,7 @@ import gears.async.io.shareable.WorkpoolScheduler
 
 import scala.scalanative.meta.LinktimeInfo
 
-/** Platform test configuration on Scala Native, selecting `EventPollingBackend` (`epoll` on Linux, `kqueue`
-  * elsewhere).
+/** Platform test configuration on Scala Native, selecting `EventPollingBackend` (`epoll` on Linux, `kqueue` elsewhere).
   */
 object PollerPlatform {
   val name = if LinktimeInfo.isLinux then "epoll" else "kqueue"
