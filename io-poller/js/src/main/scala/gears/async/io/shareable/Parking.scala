@@ -8,22 +8,19 @@ import gears.async.Listener
 import scala.scalajs.js
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-/** How a performer is suspended until a source of the backend's own has its item, an op its outcome: where the
-  * platforms differ in what suspending is. On Scala.js it is a promise awaited where the performer stands (`js.await`),
-  * which suspends the stack it runs on and resumes that same stack. gears' own `Async.await` in a future starts a stack
-  * for every resumption (`JsAsyncScheduler.execute`), which measured a third again on a round trip over a UDP socket.
+/** Platform-specific helper for suspending an operation performer until an `Async.Source` completes. On Scala.js,
+  * awaits a `js.Promise` directly via `js.await` (suspending and resuming the same JSPI stack) rather than
+  * `Async.await`, which spawns a fresh stack per resumption in `JsAsyncScheduler.execute` (~33% slower on UDP round
+  * trips).
   */
 private[io] object Parking {
   private object Cancelled
 
   private var parkedCount = 0
 
-  /** One wait: the listener that resolves the promise awaited with the source's item; and what a cancel of the
-    * performer's group reaches, which resolves it as cancelled. A promise takes its first resolution: of an item and a
-    * cancel, whichever came first.
-    *
-    * It is in the group's set for as long as the wait lasts, so its hash is a number of its own: an object's identity
-    * hash is kept by JavaScript in a table of weak keys, which every new object would add to.
+  /** Single wait combining an `Async.Source` listener and a `Cancellable` registered with the performer's group. Both
+    * resolve the same `js.Promise`, so whichever arrives first (result or cancellation) wins. Uses a sequential
+    * `hashCode` to avoid populating JS's WeakMap-backed identity hash table on every wait.
     */
   private final class Parked[T](source: Async.Source[T]) extends Listener[T], Cancellable {
     val promise: js.Promise[Any] = Promises.make()
@@ -41,7 +38,7 @@ private[io] object Parking {
     }
   }
 
-  /** Suspends until `source` has its item, or the performer's group is cancelled, which throws. */
+  /** Suspends via `js.await` until `source` completes, or throws if the performer's group is cancelled. */
   def parkOn[T](source: Async.Source[T])(using async: Async): T = {
     val group = async.group
     if group.isCancelled then throw new GearsCancellationException()
@@ -56,7 +53,7 @@ private[io] object Parking {
     if got.asInstanceOf[AnyRef] eq Cancelled then throw new GearsCancellationException() else got.asInstanceOf[T]
   }
 
-  /** Suspends until `source` has its item, whatever becomes of the performer's group. */
+  /** Uncancellably suspends via `js.await` until `source` completes, ignoring group cancellation. */
   def parkUncancelled[T](source: Async.Source[T])(using Async): T = {
     val parked = new Parked[T](source)
     source.onComplete(parked)

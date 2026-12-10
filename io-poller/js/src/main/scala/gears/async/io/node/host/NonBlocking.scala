@@ -3,20 +3,18 @@ package gears.async.io.node.host
 import java.nio.ByteBuffer
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** Where a stream's bytes come from, as Node has them, read without waiting: a read says at once what there is, and
-  * would-block and the end of the stream are values, not failures. Whoever owns the source, its handle, is told when a
-  * read that would have blocked may no longer (`onReadable`), once for the handle, not for each op that waits.
+/** Non-blocking byte source over Node I/O where would-block and EOF are returned as values rather than exceptions.
+  * Notifies its owning handle via the single `onReadable` callback when readability changes.
   */
 trait ByteSource {
 
-  /** At most `max` bytes that have arrived, as a chunk of Node's own; `ByteSource.Ended` at the end of the stream; or
-    * null if a read would block. Fails with an `IOException` if the stream has failed.
+  /** Reads up to `max` available bytes as a `Uint8Array`, returning `ByteSource.Ended` at EOF or `null` if reading
+    * would block. Throws `IOException` if the stream has failed.
     */
   def read(max: Int): Uint8Array | Null
 
-  /** As `read`, into `buf`, which has room and whose memory JavaScript has (`hasArrayBuffer`), its position advanced:
-    * how many bytes, `ByteSource.NoneYet` if a read would block, or `ByteSource.AtEnd`. A source that can copy as it
-    * takes does both in one step.
+  /** Reads directly into a JS-accessible `ByteBuffer` (`hasArrayBuffer`), advancing its position. Returns bytes read,
+    * `ByteSource.NoneYet` if reading would block, or `ByteSource.AtEnd` at EOF.
     */
   def readInto(buf: ByteBuffer): Int = {
     val chunk = read(buf.remaining())
@@ -28,38 +26,42 @@ trait ByteSource {
     }
   }
 
-  /** Called when bytes, the end or a failure may have come: set by the source's handle. */
+  /** Callback set by the owning handle, invoked when data, EOF, or an error becomes available. */
   var onReadable: (() => Unit) | Null = null
 
-  /** An op begins to wait for the source, or stops: for a source that must do something to learn what has come. */
+  /** Notifies the source when a reader starts (`on = true`) or stops (`on = false`) waiting (used by polling
+    * sources).
+    */
   def listening(on: Boolean): Unit = ()
 
-  /** Closes the source: true if it is closed as this returns, else `done` is called once it is. */
+  /** Closes this source. Returns `true` if closed synchronously, or `false` if `done` will be invoked
+    * asynchronously.
+    */
   def close(done: () => Unit): Boolean
 }
 
 object ByteSource {
 
-  /** What `read` gives at the end of the stream. */
+  /** Sentinel returned by `read` at end-of-stream. */
   val Ended: Uint8Array = new Uint8Array(0)
 
-  /** What `readInto` gives if a read would block, and at the end of the stream. */
+  /** Sentinels returned by `readInto` for would-block (`NoneYet`) and end-of-stream (`AtEnd`). */
   inline val NoneYet = 0
   inline val AtEnd = -1
 }
 
-/** Where a stream's bytes go, as Node takes them, written without waiting. */
+/** Non-blocking byte sink over Node I/O. */
 trait ByteSink {
 
-  /** Takes bytes from `bufs`, which have some, in order: how many, at least one, or `ByteSink.Blocked` if a write would
-    * block, when none was taken. Fails with an `IOException` if the stream takes no more.
+  /** Writes at least one byte from `bufs` in order (advancing positions), returning bytes written or `ByteSink.Blocked`
+    * (without consuming any bytes) if writing would block. Throws `IOException` on write error.
     */
   def write(bufs: Array[ByteBuffer]): Int
 
-  /** Called when a write that would have blocked may no longer, or writes have begun to fail. */
+  /** Callback set by the owning handle, invoked when the sink becomes writable again or fails. */
   var onWritable: (() => Unit) | Null = null
 
-  /** Closes the sink: true if it is closed as this returns, else `done` is called once it is. */
+  /** Closes this sink. Returns `true` if closed synchronously, or `false` if `done` will be invoked asynchronously. */
   def close(done: () => Unit): Boolean
 }
 

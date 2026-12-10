@@ -10,9 +10,9 @@ import gears.async.io.node.internal.Dns
 import java.io.IOException
 import scala.scalajs.js
 
-/** Resolves a host name: an address written out is read here, with its scope, by number or by an interface's name; any
-  * other name is looked up by the system's resolver, with `dns.lookup`, on a thread of Node's. Node cannot stop a
-  * lookup, so one cancelled or out of time is left to run on, its result dropped.
+/** Host name resolution operation. Numeric IP literals (including numeric or interface-named IPv6 scopes) are parsed
+  * directly; host names are resolved asynchronously via Node's `dns.lookup`. Because Node cannot cancel an in-flight
+  * lookup, cancellation or timeout completes immediately while the background lookup finishes and discards its result.
   */
 private[node] abstract class AbstractResolveOp(name: String, into: Slot[List[IpAddress]])
     extends SingleUseOp

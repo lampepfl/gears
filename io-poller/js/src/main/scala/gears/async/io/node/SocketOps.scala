@@ -18,16 +18,16 @@ import gears.async.io.shareable.Moved
 import java.nio.ByteBuffer
 import scala.scalajs.js
 
-/** An op that opens something of Node's and waits for Node to say it is open. Until then it only waits: a cancel or its
-  * time limit ends it at once, and what was being opened is abandoned as the performance ends (`finish`), so that
-  * nothing is left open and its slot is left empty.
+/** Base single-use operation that initiates an async Node resource open and waits for completion. Cancellation or
+  * timeout completes immediately and invokes `abandon` during cleanup (`finish`) so no resource leaks and `into` stays
+  * empty.
   */
 private[node] abstract class AbstractOpenOp[A <: AnyRef](into: Slot[A]) extends SingleUseOp with CallOp {
   private var opened = false
 
   override def onEntry(): Unit = Slots.requireEmpty(into)
 
-  /** Node's callbacks end here: with what was opened, made by `make` if the op still waits for it. */
+  /** Invoked by Node's open callback: constructs and stores the handle via `make` if the operation is still pending. */
   protected final def openedAs(make: => A): Unit =
     if pending then
       try {
@@ -36,16 +36,16 @@ private[node] abstract class AbstractOpenOp[A <: AnyRef](into: Slot[A]) extends 
         complete(null)
       } catch case failure: Exception => complete(failure)
 
-  /** One listener for the failure of what is being opened, for as long as the op waits. */
+  /** Error callback completing the operation with an `IOException` if opening fails. */
   protected final val failed: js.Function1[js.Dynamic, Unit] = failure => complete(NodeErr.io(failure))
 
-  /** Closes what was being opened, which nobody is to have. */
+  /** Cleans up the partially opened Node object when opening fails, times out, or is cancelled. */
   protected def abandon(): Unit
 
   override protected final def finish(): Unit = if !opened then abandon()
 }
 
-/** Opens a stream socket connected to an address. */
+/** Connects a Node IP or Unix stream socket to `address`. */
 private[node] abstract class AbstractConnectOp(
     address: IpSocketAddress | UnixAddress,
     options: SocketOptions,
@@ -86,8 +86,8 @@ private[node] abstract class AbstractConnectOp(
   }
 }
 
-/** Opens a stream socket listening on an address: an IP one, or a Unix path, whose socket file it replaces if one is
-  * there, and which it removes as it closes if the file there is still its own.
+/** Opens a Node IP or Unix listening socket on `address`. For Unix paths, unlinks any stale socket file before binding
+  * and unlinks its own socket file on close if unchanged.
   */
 private[node] abstract class AbstractListenOp(
     address: IpSocketAddress | UnixAddress,
@@ -138,8 +138,8 @@ private[node] abstract class AbstractListenOp(
   }
 }
 
-/** Accepts connections on a listener, at least one and at most `max`, behind the accepts already waiting. Those it
-  * cannot take, its slot filled while it waited, stay the listener's for the next accept.
+/** Accepts between 1 and `max` connections from `listener` in FIFO order with other waiting accepts. If `into` was
+  * filled while waiting, leaves buffered connections on the listener for subsequent accepts.
   */
 private[node] abstract class AbstractAcceptOp(
     listener: ListenerHandle,
@@ -162,8 +162,8 @@ private[node] abstract class AbstractAcceptOp(
   }
 }
 
-/** Opens a datagram socket: bound to `local`, and if `remote` is given connected to it, bound to `local` or to any
-  * address of the remote's family.
+/** Opens a Node IP datagram socket bound to `local` (or an ephemeral address matching `remote`'s family) and optionally
+  * connected to `remote`.
   */
 private[node] abstract class AbstractOpenDatagramOp[H <: DatagramHandle](
     local: IpSocketAddress | Null,
@@ -220,8 +220,8 @@ private[node] abstract class AbstractOpenDatagramOp[H <: DatagramHandle](
   }
 }
 
-/** Receives one packet into `buf`, cleared first and left flipped, and its sender into `from`, if given, behind the
-  * receives already waiting. A packet it cannot take, its slot filled while it waited, stays the socket's.
+/** Receives one datagram into `buf` (cleared first, flipped afterward) and writes the sender into `from` if non-null,
+  * queued in FIFO order with other waiting receives. If `from` was filled while waiting, leaves the packet buffered.
   */
 private[node] abstract class AbstractReceiveOp(
     socket: DatagramHandle,
@@ -254,9 +254,9 @@ private[node] abstract class AbstractReceiveOp(
   }
 }
 
-/** Sends `bufs`, in order, as one packet, to `to`, or to the peer of a connected socket if null. A send is Node's from
-  * the moment it is given, which sends them in the order given, each a whole packet, and cannot take one back: a cancel
-  * or a time limit that comes before Node has sent it is too late, and a close waits for it.
+/** Sends the remaining bytes of `bufs` in order as one datagram to `to` (or to the connected peer if `null`). Once
+  * handed to Node, the send cannot be cancelled: cancellation or timeout waits for Node's callback, and closing the
+  * socket waits for in-flight sends.
   */
 private[node] abstract class AbstractSendOp(
     protected val handle: DatagramHandle,
@@ -268,7 +268,9 @@ private[node] abstract class AbstractSendOp(
     if to == null && NodeBuffer.remaining(bufs) == 0 then
       throw new IllegalArgumentException("A connected datagram socket sends no empty packet")
 
-  /** The packet was sent, whatever came for the op meanwhile: only Node's own failure fails it. */
+  /** Node send callback: because the packet was already submitted, completes normally unless Node itself reports an
+    * error.
+    */
   private val sent: js.Function1[js.Dynamic, Unit] = failure => {
     returned(): Unit
     if NodeErr.failed(failure) then complete(NodeErr.io(failure))

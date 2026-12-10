@@ -7,9 +7,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** The Node.js backend's pool. Node's streams hand the backend chunks of their own, so a pooled read hands over such a
-  * chunk, of at most `bufferSize` bytes, rather than copy it into a buffer allocated here: the pool allocates nothing,
-  * and counts the chunks held, at most `buffers`, which is what makes it a window on the stream.
+/** Buffer pool for the Node.js backend. Rather than allocating memory, pooled reads wrap Node's own stream chunks (at
+  * most `bufferSize` bytes each) directly without copying; the pool enforces the `buffers` limit on concurrently held
+  * chunks to bound backpressure.
   */
 private[node] final class NodePool(val bufferSize: Int, val buffers: Int) extends BufferPool {
   require(bufferSize > 0 && buffers > 0, s"A pool has buffers of some size: $buffers of $bufferSize bytes")
@@ -18,18 +18,15 @@ private[node] final class NodePool(val bufferSize: Int, val buffers: Int) extend
 
   def available: Int = buffers - held
 
-  /** Fails if the pool has no buffer for a read that has bytes to hand over, or is closed: asked before the bytes are
-    * taken from their stream, so that a read refused has taken none. Nothing else runs between this and `received`,
-    * there being one thread.
+  /** Throws `IOException` if the pool is closed or at capacity. Called before pulling bytes from a stream so a rejected
+    * read consumes no data (safe without locking on Node's single thread).
     */
   private[node] def checkFree(): Unit = {
     if closed then throw new IOException("The pool is closed")
     if held == buffers then throw new IOException(s"The pool has no buffer free: all $buffers are held")
   }
 
-  /** What a read received, as one of the pool's buffers, held from here until it is released: `chunk`, or nothing at
-    * the end of the stream.
-    */
+  /** Acquires a slot and wraps `chunk` (or an empty view at EOF when `null`) as a `Received` held until released. */
   private[node] def received(chunk: Uint8Array | Null): Received = {
     checkFree()
     val bytes: ByteBuffer = if chunk == null then ByteBuffer.allocate(0) else NodeBuffer.wrap(chunk)

@@ -20,15 +20,15 @@ import scala.scalajs.js.typedarray.Uint8Array
 
 private[node] object FileOps {
 
-  /** The most one call reads or writes: a larger buffer takes several performances, as it may anywhere. */
+  /** Maximum bytes transferred per Node `fs.read`/`fs.write` call; larger buffers span multiple submissions. */
   inline val LargestCall = 1 << 20
 
-  /** For a read or a write as a stream: at the position its handle carries. */
+  /** Sentinel offset indicating stream-mode I/O at the handle's current `streamPosition`. */
   inline val AtStreamPosition = -1L
 }
 
-/** Opens a path without blocking, and hands over what it is once the system has said so: a call Node cannot take back,
-  * so a cancel or a time limit that comes before it returns is kept, and what was opened is then closed again, its slot
+/** Asynchronous path-opening operation over Node callbacks. Because Node cannot cancel an in-flight `fs.open`,
+  * cancellation or timeout is recorded until the callback fires, at which point any opened fd is closed and `into` is
   * left empty.
   */
 private[node] abstract class AbstractOpenPathOp[A <: AnyRef](path: String, write: Boolean, into: Slot[A])
@@ -36,10 +36,10 @@ private[node] abstract class AbstractOpenPathOp[A <: AnyRef](path: String, write
     with CallOp {
   override def onEntry(): Unit = Slots.requireEmpty(into)
 
-  /** What the descriptor is handed over as, or a failure if the file is not of the kind the op opens. */
+  /** Wraps the opened `fd` and `stats` into the target handle type, or throws if the file is of the wrong kind. */
   protected def opened(fd: Int, stats: js.Dynamic): A
 
-  /** Closes the descriptor of what is not to be handed over, then fails the op. */
+  /** Closes an unwanted `fd` asynchronously and then completes the operation with `failure`. */
   private def abandon(fd: Int, failure: Throwable): Unit = {
     val closed: js.Function1[js.Dynamic, Unit] = _ => complete(failure)
     Fs.close(fd, closed)
@@ -70,9 +70,9 @@ private[node] abstract class AbstractOpenPathOp[A <: AnyRef](path: String, write
   }
 }
 
-/** A read of a file, at an offset, which goes on from where it left off when performed again, or as a stream, at the
-  * position its handle carries. The call fills a buffer of its own, which is copied out only if the call's outcome
-  * stands: stopped meanwhile, the op fails as what stopped it says, the caller's buffers untouched.
+/** File read operation at a fixed/advancing `offset` (or at the handle's `streamPosition` when negative). Reads into an
+  * internal staging buffer and copies into the caller's buffer only if the operation was not cancelled, timed out, or
+  * closed in the meantime.
   */
 private[node] abstract class AbstractFileReadOp(protected val handle: FileHandle, into: ReadInto, offset: Long)
     extends RepeatableOp
@@ -116,8 +116,8 @@ private[node] abstract class AbstractFileReadOp(protected val handle: FileHandle
   }
 }
 
-/** A write of a file, at an offset, which goes on from where it left off, or as a stream. The buffers are passed over
-  * by what the call wrote, if its outcome stands.
+/** File write operation at a fixed/advancing `offset` (or at the handle's `streamPosition` when negative). Advances the
+  * caller's buffers by the bytes written only if the operation completes normally.
   */
 private[node] abstract class AbstractFileWriteOp(
     protected val handle: FileHandle,
@@ -143,7 +143,7 @@ private[node] abstract class AbstractFileWriteOp(
     )
   }
 
-  /** With nothing remaining it is done, writing nothing, on a file that is open. */
+  /** Completes immediately with zero bytes written if `bufs` has no remaining bytes and the file is open. */
   protected final def call(): Unit =
     if NodeBuffer.remaining(bufs) == 0 then {
       handle.checkOpen()
@@ -163,7 +163,7 @@ private[node] abstract class AbstractFileWriteOp(
       }
 }
 
-/** A sync of a file's written bytes to its device. */
+/** Flushes written file data to the storage device via `fs.fsync`. */
 private[node] abstract class AbstractSyncOp(protected val handle: FileHandle)
     extends RepeatableOp
     with HandleCall[FileHandle] {
@@ -177,10 +177,10 @@ private[node] abstract class AbstractSyncOp(protected val handle: FileHandle)
 
 private[node] object Fifos {
 
-  /** A FIFO's read end, over its descriptor (see `FifoSource`). */
+  /** Wraps an open FIFO read fd in a `ReadEnd` backed by `FifoSource`. */
   def readEnd(fd: Int, owner: HandleOwner): ReadEnd = new ReadEnd("FIFO's read end", owner, new FifoSource(fd))
 
-  /** A FIFO's write end: a stream of Node's over its descriptor. */
+  /** Wraps an open FIFO write fd in a `WriteEnd` backed by a Node `net.Socket`. */
   def writeEnd(fd: Int, owner: HandleOwner): WriteEnd = {
     val socket = new Net.Socket(js.Dynamic.literal(fd = fd, readable = false, writable = true))
     new WriteEnd(

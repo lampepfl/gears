@@ -10,7 +10,7 @@ import scala.concurrent.duration.FiniteDuration
 
 import SocketOption.Kind
 
-/** What every backend's ops have: the type they are built as, and timers. */
+/** Core `Interface` trait for the Node.js backend, binding `Op` to `NodeOp` and providing timer operations. */
 sealed trait NodeInterface extends Interface {
   override type Op = NodeOp
 
@@ -28,9 +28,7 @@ sealed trait NodeHandles extends Handles { self: NodeInterface =>
   override def close(handle: NodeHandle): NodeCloseOp = new NodeCloseHandle(handle)
 }
 
-/** Streams, whatever they are over: a handle read through a source of Node's waits for it, and a file's read is a call,
-  * at the position its handle carries.
-  */
+/** `ByteStreams` implementation dispatching between readiness-based stream handles and callback-based `FileHandle`s. */
 sealed trait NodeByteStreams extends ByteStreams { self: NodeInterface & NodeHandles =>
   override type Readable = NodeReadable
   override type Writable = NodeWritable
@@ -108,13 +106,13 @@ sealed trait NodeStreamSockets extends StreamSockets { self: NodeInterface & Nod
   }
 }
 
-/** The socket options, as Node has them (see `Options`). */
+/** `SocketOptionOps` implementation backed by `Options`. */
 sealed trait NodeSocketOptions extends SocketOptionOps { self: NodeInterface & NodeHandles =>
   override def supports(option: SocketOption[?], kind: Kind): Boolean = Options.supports(option, kind)
 
   override def canChange(option: SocketOption[?], kind: Kind): Boolean = Options.canChange(option, kind)
 
-  /** The kind of socket `handle` names. */
+  /** Returns the `SocketOption.Kind` of `handle`, or throws `IllegalArgumentException` if it is not a socket. */
   private def kindOf(handle: NodeHandle): Kind = handle match {
     case connection: ConnectionHandle => connection.kind
     case listener: ListenerHandle     => listener.kind
@@ -282,7 +280,9 @@ sealed trait NodeResolving extends Resolving { self: NodeInterface =>
   }
 }
 
-/** The Node.js backend's ops, each checked as it is built: one trait for each capability the backend has. */
+/** Combined operations object for the Node.js backend, composing one trait per supported capability with eager
+  * validation.
+  */
 object NodeOps
     extends NodeInterface,
       NodeHandles,

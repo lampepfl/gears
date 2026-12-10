@@ -12,8 +12,8 @@ import gears.async.io.shareable.HandleOwner
 import scala.scalajs.js
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-/** A run of a program on the Node.js backend, as its `Io`: what the program's ops are performed through, and what the
-  * handles they open belong to (`owner`), which are closed as the run ends and are no other run's to use.
+/** `Io` instance for a single `Io.run` session on the Node.js backend, owning all handles opened during the run via
+  * `owner` and closing any remaining ones when the run ends.
   */
 private[node] final class NodeRun extends Io[NodeOps.type] {
   val backend: NodeBackend.type = NodeBackend
@@ -24,19 +24,18 @@ private[node] final class NodeRun extends Io[NodeOps.type] {
   private[io] def performWithin(op: NodeOp, timeoutMillis: Long)(using Async): Unit =
     NodeLoop.perform(op, timeoutMillis, owner)
 
-  /** The run has ended: what it opened and did not close is closed. */
+  /** Closes all handles still open at the end of this run. */
   private[node] def end(): Unit = owner.closeAll()
 }
 
-/** Where the Node.js backend's ops run: Node's event loop, one for every run there is.
+/** Shared Node.js event-loop driver for all `NodeRun` sessions.
   *
-  * It performs an op for the future performing it, as its kind is performed (`BackendOp.performOn`), and keeps the two
-  * things the backend asks of the event loop itself: one timer, for the earliest of every deadline there is (`timers`),
-  * and a turn now and then for the callbacks that wait while ops complete without waiting (`spendTurn`).
+  * Dispatches operations via `BackendOp.performOn`, multiplexes all deadlines onto a single Node timer (`timers`), and
+  * periodically yields to the event loop when consecutive operations complete without suspending (`spendTurn`).
   */
 private[node] object NodeLoop {
 
-  /** Performs `op` for a run, whose handles are `owner`'s. */
+  /** Executes `op` with `timeoutMillis` on behalf of the run identified by `owner`. */
   def perform(op: NodeOp, timeoutMillis: Long, owner: HandleOwner)(using async: Async): Unit = {
     if async.group.isCancelled then throw new GearsCancellationException()
     try
@@ -55,22 +54,24 @@ private[node] object NodeLoop {
 
   // ---- The one timer
 
-  /** The backend's event source, and with it every deadline of the backend: an op's own, its time limit, a FIFO's next
-    * look.
+  /** Singleton `NodeSource` holding all timers and deadlines for the backend (timers, op timeouts, FIFO poll
+    * delays).
     */
   val timers: NodeSource.type = NodeSource
   timers.rearm = () => rearm()
 
-  /** The longest Node's timers wait, in milliseconds: beyond 2^31 - 1 they fire at once. */
+  /** Maximum single `setTimeout` delay in milliseconds (delays exceeding `2^31 - 1` overflow and fire immediately in
+    * Node.js).
+    */
   private inline val LongestWait = 1L << 30
 
-  /** How many timers are fired before the event loop is given a turn. */
+  /** Maximum number of due timers fired per tick before yielding a turn to Node's event loop. */
   private inline val TimerBudget = 32
 
   private var timeout: js.UndefOr[js.timers.SetTimeoutHandle] = js.undefined
   private var immediate: js.UndefOr[js.Dynamic] = js.undefined
 
-  /** The deadline Node's timer was set for, if one is set. */
+  /** Target deadline currently armed on Node's `setTimeout`, if active. */
   private var armedFor = 0L
 
   private def armed: Boolean = timeout.isDefined || immediate.isDefined
@@ -99,11 +100,10 @@ private[node] object NodeLoop {
     if !armed && !timers.isEmpty then arm(timers.peekNextDeadline())
   }
 
-  /** Node counts whole milliseconds, on a clock of its own, and may fire a little early by this one: a timer that fires
-    * before its time finds nothing due, and is set again. A deadline that has come is fired on the event loop's next
-    * turn, never from within the call that found it so. With no deadline in sight, a timer is set all the same, for as
-    * long as Node allows: a program that waits for ever is still running, and without a timer of Node's, Node would end
-    * the process.
+  /** Arms a single Node `setTimeout` for `deadline` (clamped to `LongestWait`). Because Node's millisecond timer may
+    * fire slightly early relative to `System.nanoTime`, firing re-arms if nothing is due yet. Already-due deadlines are
+    * deferred to the next turn rather than firing synchronously. Even very distant deadlines arm a timer so Node does
+    * not exit the process prematurely while a program is still waiting.
     */
   private def arm(deadline: Long): Unit = {
     armedFor = deadline
@@ -112,9 +112,9 @@ private[node] object NodeLoop {
     else timeout = js.timers.setTimeout(math.min((left + 999_999L) / 1_000_000L, LongestWait).toDouble)(fire())
   }
 
-  /** The heap's earliest deadline has changed, or the heap has emptied. A timer of Node's set for an earlier time than
-    * is now needed is left: it finds nothing due, at worst. One is cleared only when nothing waits at all, so that it
-    * does not keep the process running.
+  /** Updates Node's timer when the heap's earliest deadline changes or becomes empty. An existing earlier timer is left
+    * in place (at worst firing early as a no-op); the timer is cleared only when the heap is empty so it does not keep
+    * the Node process alive.
     */
   private def rearm(): Unit =
     if timers.isEmpty then disarm()
@@ -132,15 +132,12 @@ private[node] object NodeLoop {
   private inline val TurnBudget = 256
   private var spent = 0
 
-  /** Lets the event loop turn among ops that end without waiting: a future whose every op is ready at once, a read at
-    * the end of its stream say, or refused at once, one on a closed handle, would otherwise never leave the loop a
-    * turn, and no timer would fire nor any socket be heard. Every `TurnBudget` such ops, whichever futures perform
-    * them, the one performing waits for the loop's next turn.
+  /** Yields to Node's event loop once every `TurnBudget` non-suspending operations so futures whose operations always
+    * complete immediately (e.g., reads at EOF or errors on closed handles) cannot starve timers or socket callbacks.
     *
-    * The count is not of one turn of the loop: it would be, were the loop asked to say when each turn begins, but that
-    * is a call to Node for every turn in which such an op is performed, which an echo's write is, in every turn. That
-    * measured 5000 instructions a round trip over one TCP connection, a sixteenth of all it took, where a turn waited
-    * for every 256 ops costs a tenth of that.
+    * Uses a global counter rather than resetting on every event-loop turn because registering a per-turn callback added
+    * significant overhead on hot paths (~5,000 instructions per TCP echo round trip vs a tenth of that with periodic
+    * yielding every 256 ops).
     */
   private def spendTurn(): Unit = {
     spent += 1

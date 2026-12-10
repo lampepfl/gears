@@ -10,11 +10,8 @@ import java.nio.ByteBuffer
 import scala.scalajs.js
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** A stream held in memory, for the suites: bytes between a read end and a write end within the program, at most
-  * `Capacity` of them, so that a writer waits for its reader. The backend has no `Pipes`: Node makes no pipe of the
-  * system's but for a child process, and one that is only memory is nothing a program needs from a backend. As a
-  * fixture, though, it puts the backend's stream ops, the same that read and write its sockets, over a source and a
-  * sink with no system behind them, where every wait and every wake-up is the backend's own.
+/** Bounded in-memory stream (`Capacity` bytes) used as a test fixture for the Node.js backend, which does not implement
+  * `Pipes`. Exercises the backend's stream operations, waiting, and wake-ups without OS socket involvement.
   */
 private[node] final class MemoryStream extends ByteSource with ByteSink {
   private val chunks = js.Array[Uint8Array]()
@@ -54,7 +51,7 @@ private[node] final class MemoryStream extends ByteSource with ByteSink {
 
   def close(done: () => Unit): Boolean = true
 
-  /** The read end has closed: what is held is dropped, and writes fail from here on. */
+  /** Marks the read end closed, discarding buffered chunks and failing subsequent writes. */
   def closeReader(): Unit = {
     readerGone = true
     chunks.length = 0
@@ -62,7 +59,7 @@ private[node] final class MemoryStream extends ByteSource with ByteSink {
     tell(onWritable)
   }
 
-  /** The write end has closed: the stream ends after what is held. */
+  /** Marks the write end closed so readers observe EOF after draining buffered chunks. */
   def closeWriter(): Unit = {
     writerGone = true
     tell(onReadable)
@@ -73,7 +70,7 @@ private[node] object MemoryStream {
   inline val Capacity = 65536
 }
 
-/** One side of a memory stream, as the source or the sink its handle closes. */
+/** Wrapper exposing either the read side (`ByteSource`) or write side (`ByteSink`) of a `MemoryStream`. */
 private final class MemorySide(stream: MemoryStream, reads: Boolean) extends ByteSource with ByteSink {
   def read(max: Int): Uint8Array | Null = stream.read(max)
   def write(bufs: Array[ByteBuffer]): Int = stream.write(bufs)
@@ -84,7 +81,7 @@ private final class MemorySide(stream: MemoryStream, reads: Boolean) extends Byt
   }
 }
 
-/** Supplies the stream fixture from memory, for a suite over the Node.js backend itself. */
+/** `StreamFixture` backed by in-memory `MemoryStream` pairs for Node.js backend tests. */
 trait MemoryStreamFixture extends gears.async.io.testkit.StreamFixture {
   val backend: NodeBackend.type
 

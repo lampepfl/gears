@@ -15,8 +15,8 @@ import java.nio.ByteBuffer
 import scala.concurrent.duration.DurationLong
 import scala.scalajs.js
 
-/** An op of the Node.js backend: one of the classes below, each the whole of an op as a program holds it, built on what
-  * does its kind of work: the shared layer's ops, and `base` for what is Node's own.
+/** Sealed hierarchy of Node.js backend operations, built on the shared operation primitives and Node-specific `base`
+  * classes.
   */
 sealed trait NodeOp extends BaseOp
 
@@ -79,7 +79,7 @@ private[node] final class NodeAccept(
 ) extends AbstractAcceptOp(listener, max, slot, deliver)
     with NodeAcceptOp
 
-/** Shuts a connection down for writing: its end is queued behind what was written, at once. */
+/** Immediate operation shutting down the write side of `connection` (queued behind previously written data). */
 private[node] final class NodeShutdownOutput(connection: ConnectionHandle) extends ImmediateOp with NodeShutdownOp {
   def perform(owner: HandleOwner): Unit = {
     owner.check(connection)
@@ -105,7 +105,7 @@ private[node] final class NodeSend(socket: DatagramHandle, bufs: Array[ByteBuffe
     extends AbstractSendOp(socket, bufs, to)
     with NodeSendOp
 
-/** Opens a regular file, refusing anything else: a FIFO, opened without blocking, is refused like the rest. */
+/** Opens an existing regular file at `path`, rejecting non-regular files (including FIFOs). */
 private[node] final class NodeOpenFile(path: String, write: Boolean, into: Slot[FileHandle])
     extends AbstractOpenPathOp[FileHandle](path, write, into)
     with NodeOpenOp {
@@ -115,7 +115,7 @@ private[node] final class NodeOpenFile(path: String, write: Boolean, into: Slot[
   }
 }
 
-/** Opens a FIFO for reading, without waiting for a writer, refusing anything that is not a FIFO. */
+/** Opens an existing FIFO at `path` for reading without waiting for a writer, rejecting non-FIFOs. */
 private[node] final class NodeOpenFifoForReading(path: String, into: Slot[NodeReadable])
     extends AbstractOpenPathOp[NodeReadable](path, write = false, into)
     with NodeOpenOp {
@@ -125,8 +125,7 @@ private[node] final class NodeOpenFifoForReading(path: String, into: Slot[NodeRe
   }
 }
 
-/** Opens a FIFO for writing, without waiting for a reader: it fails while the FIFO has none, as the system fails it.
-  */
+/** Opens an existing FIFO at `path` for writing without waiting for a reader (fails if no reader is attached). */
 private[node] final class NodeOpenFifoForWriting(path: String, into: Slot[NodeWritable])
     extends AbstractOpenPathOp[NodeWritable](path, write = true, into)
     with NodeOpenOp {

@@ -8,11 +8,9 @@ import scala.scalajs.js.typedarray.TypedArrayBufferOps.*
 import scala.scalajs.js.typedarray.Uint8Array
 import scala.scalajs.js.typedarray.byteArray2Int8Array
 
-/** Bytes between the caller's buffers and Node's chunks, which are `Uint8Array`s, as Node's own `Buffer` is: the
-  * backend has them as that throughout, and reaches a `ByteBuffer` through the memory under one. Node keeps a chunk it
-  * is given until it has sent it, and hands over chunks of its own, so bytes are copied between a chunk and a buffer,
-  * of any kind: on the heap, direct or read-only. A direct buffer is the one that costs a single copy, of the block;
-  * the others cost two.
+/** Transfers bytes between Java `ByteBuffer`s and Node `Uint8Array` chunks. Because Node retains submitted chunks until
+  * transmitted and returns its own chunks on reads, bytes are copied across the boundary: direct buffers backed by a JS
+  * `ArrayBuffer` take a single block copy, while heap or read-only buffers require an extra copy.
   */
 private[node] object NodeBuffer {
 
@@ -21,7 +19,7 @@ private[node] object NodeBuffer {
   // each its lowest: poured into a chunk by JavaScript (`NodeGlue.pour`), or handed here by JavaScript, word by word,
   // as it spills a chunk (`NodeGlue.spill`).
 
-  /** `count` bytes of `bytes` from `at`, at most four, as a word. */
+  /** Packs up to four bytes (`count`) starting at `bytes(at)` into a little-endian 32-bit word. */
   private inline def word(bytes: Array[Byte], at: Int, count: Int): Int =
     if count == 4 then
       (bytes(at) & 0xff) | ((bytes(at + 1) & 0xff) << 8) | ((bytes(at + 2) & 0xff) << 16) | (bytes(at + 3) << 24)
@@ -54,7 +52,7 @@ private[node] object NodeBuffer {
       }
     }
 
-  /** Takes the next 32 bytes of the chunk being spilled, or what is left of it. */
+  /** Callback receiving up to 32 bytes (as eight little-endian 32-bit words) from `NodeGlue.spill`. */
   private val spilled: js.Function8[Int, Int, Int, Int, Int, Int, Int, Int, Unit] = (a, b, c, d, e, f, g, h) => {
     val into = spillInto.nn
     val at = spillAt
@@ -71,7 +69,7 @@ private[node] object NodeBuffer {
     spillLeft = left - 32
   }
 
-  /** The bytes remaining in `bufs`, together. */
+  /** Returns the total number of remaining bytes across `bufs`. */
   def remaining(bufs: Array[ByteBuffer]): Long = {
     var total = 0L
     var i = 0
@@ -82,19 +80,18 @@ private[node] object NodeBuffer {
     total
   }
 
-  /** `remaining(bufs)`, or `Int.MaxValue` if it is more. */
+  /** Returns `remaining(bufs)` clamped to `Int.MaxValue`. */
   def room(bufs: Array[ByteBuffer]): Int = math.min(remaining(bufs), Int.MaxValue.toLong).toInt
 
-  /** A chunk of Node's as a buffer over the same memory, at position 0 with its limit at the chunk's length. */
+  /** Wraps `chunk` zero-copy as a `ByteBuffer` positioned at `0` with limit `chunk.length`. */
   def wrap(chunk: Uint8Array): ByteBuffer = TypedArrayBuffer.wrap(chunk.buffer, chunk.byteOffset, chunk.length)
 
-  /** The same bytes as the array WebAssembly's arrays convert to and from, which is of signed bytes. */
+  /** Views `chunk` as a signed `Int8Array` for bulk conversion to/from WebAssembly `Array[Byte]`. */
   private def signed(chunk: Uint8Array): Int8Array = new Int8Array(chunk.buffer, chunk.byteOffset, chunk.length)
 
-  /** Copies `count` bytes of `chunk`, from `from`, into `buf` at its position, which they advance. A direct buffer is
-    * memory JavaScript has, so the bytes are copied as a block; one on the heap is an array of WebAssembly's, which
-    * JavaScript cannot reach, so they go by way of an array, converted as a block too. Byte by byte, each crossing
-    * between the two, is what is left for a buffer that is neither.
+  /** Copies `count` bytes from `chunk` (starting at `from`) into `buf` and advances its position. Direct
+    * `ArrayBuffer`-backed buffers copy directly in one block; heap buffers copy via a bulk Wasm/JS array transfer;
+    * other buffers fall back to byte-by-byte copying.
     */
   private def put(buf: ByteBuffer, chunk: Uint8Array, from: Int, count: Int): Unit =
     if buf.hasArrayBuffer() then {
@@ -110,8 +107,8 @@ private[node] object NodeBuffer {
       buf.position(buf.position() + count)
     } else buf.put(wrap(chunk.subarray(from, from + count))): Unit
 
-  /** Copies `count` bytes of `buf`, from its position, which they advance, into `chunk` at `at`: as `put` does. A
-    * read-only buffer hides its memory, and is copied by way of an array.
+  /** Copies `count` bytes from `buf` (advancing its position) into `chunk` starting at `at`, mirroring `put`. Read-only
+    * buffers do not expose their backing array and are copied via an intermediate array.
     */
   private def get(buf: ByteBuffer, chunk: Uint8Array, at: Int, count: Int): Unit =
     if buf.hasArrayBuffer() then {
@@ -153,10 +150,11 @@ private[node] object NodeBuffer {
       signed(chunk).set(byteArray2Int8Array(bytes), at)
     }
 
-  /** Copies the first `count` bytes of `chunk` into `buf`, which has room for them. */
+  /** Copies `count` bytes from the start of `chunk` into `buf` (caller ensures `buf` has room). */
   def fillFrom(buf: ByteBuffer, chunk: Uint8Array, count: Int): Unit = if count > 0 then put(buf, chunk, 0, count)
 
-  /** Copies `chunk` into `bufs` in order, each filled before the next is begun; `chunk` is no longer than their room.
+  /** Copies `chunk` into `bufs` in order, filling each to its limit before advancing (caller ensures sufficient
+    * room).
     */
   def fill(bufs: Array[ByteBuffer], chunk: Uint8Array): Unit = {
     var from = 0
@@ -172,7 +170,7 @@ private[node] object NodeBuffer {
     }
   }
 
-  /** Takes `n` bytes out of `bufs` in order, each drained before the next is begun, as a chunk for Node to keep. */
+  /** Drains `n` bytes from `bufs` in order (advancing positions) into a freshly allocated `Uint8Array` for Node. */
   def drain(bufs: Array[ByteBuffer], n: Int): Uint8Array = {
     val chunk = NodeGlue.allocate(n)
     var at = 0
@@ -189,7 +187,9 @@ private[node] object NodeBuffer {
     chunk
   }
 
-  /** The first `n` bytes of `bufs` in order, as a chunk for Node to keep, the buffers left as they were. */
+  /** Copies the first `n` bytes of `bufs` in order into a freshly allocated `Uint8Array` without advancing
+    * positions.
+    */
   def copy(bufs: Array[ByteBuffer], n: Int): Uint8Array = {
     val chunk = NodeGlue.allocate(n)
     var at = 0
@@ -208,7 +208,7 @@ private[node] object NodeBuffer {
     chunk
   }
 
-  /** Passes over `n` bytes of `bufs` in order, as a write that took them does. */
+  /** Advances the positions of `bufs` in order by a total of `n` bytes. */
   def skip(bufs: Array[ByteBuffer], n: Int): Unit = {
     var left = n
     var i = 0

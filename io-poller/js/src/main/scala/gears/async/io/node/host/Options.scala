@@ -2,17 +2,14 @@ package gears.async.io
 package node
 package host
 
-/** The interface's socket options as Node has them, which are few: Node sets what its own programs commonly set, and
-  * reads almost none back from the system.
+/** Socket option support and validation for the Node.js backend:
   *
-  *   - `NoDelay` is `socket.setNoDelay`, on a connection, given as it opens or changed after; Node does not read it
-  *     back, so its value is what the backend set, which it always sets.
-  *   - `ReceiveBuffer` and `SendBuffer` are a datagram socket's alone, which Node sets and reads back from the system
-  *     (`setRecvBufferSize` and the rest): it has no call for a stream socket's.
-  *   - `KeepAlive` is not had: `socket.setKeepAlive` sets the idle time alone, not the interval nor the count.
-  *   - `DontFragment` is not had: Node has no call for it.
-  *   - `ReusePort` is not had: Node has it (`reusePort`) only on the systems that balance load over the sockets sharing
-  *     a port, not macOS, and nothing tells which before a socket fails to bind.
+  *   - `NoDelay`: supported on TCP connections via `socket.setNoDelay` (tracked in Scala since Node has no getter).
+  *   - `ReceiveBuffer` / `SendBuffer`: supported on datagram sockets only (`setRecvBufferSize` / `setSendBufferSize`,
+  *     not exposed by Node for stream sockets).
+  *   - `KeepAlive`: unsupported (`socket.setKeepAlive` only sets initial delay, not probe interval or count).
+  *   - `DontFragment`: unsupported (no Node API).
+  *   - `ReusePort`: unsupported (`reusePort` is only supported on some OSes, not macOS, with no pre-bind probe).
   */
 private[node] object Options {
   import SocketOption.*
@@ -24,13 +21,13 @@ private[node] object Options {
       case _                          => false
     })
 
-  /** Whether `option` is read and changed on an open socket of kind `kind`. */
+  /** Returns whether `option` can be read and modified on an open socket of `kind`. */
   def onOpen(option: SocketOption[?], kind: Kind): Boolean =
     SocketOption.onSocket(option, kind) && supports(option, kind)
 
   def canChange(option: SocketOption[?], kind: Kind): Boolean = option != ReusePort && onOpen(option, kind)
 
-  /** Checks the options an opener of a socket of kind `kind` is given, as it is built. */
+  /** Validates `options` for opening a socket of `kind`, throwing `IllegalArgumentException` if unsupported. */
   def check(options: SocketOptions, kind: Kind): Unit =
     for option <- options.options do {
       if !option.appliesTo(kind) then

@@ -5,9 +5,8 @@ import gears.async.io.node.host.NodeBuffer
 
 import java.nio.ByteBuffer
 
-/** Bytes between a program's buffers and Node's chunks, for each kind of buffer: on the heap, whose bytes go to
-  * JavaScript packed into words, direct, and read-only; whole, and as a slice that begins part way into its array; at
-  * every length around the 32 bytes that go at a call.
+/** Tests `NodeBuffer` transfers across heap (word-packed), direct, read-only, whole, and sliced buffers at lengths
+  * around the 32-byte `NodeGlue` chunk boundary.
   */
 class NodeBufferSuite extends munit.FunSuite {
   private val lengths = (0 to 70).toList ++ List(95, 96, 97, 127, 128, 129, 1000, 4096, 65536, 65537)
