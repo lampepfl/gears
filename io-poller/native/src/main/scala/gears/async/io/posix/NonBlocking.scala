@@ -12,9 +12,8 @@ import scala.scalanative.unsigned.*
 
 import PosixErr.cError
 
-/** Non-blocking reads, writes, and accepts that report would-block and EOF as values instead of exceptions. The
-  * descriptors must be non-blocking: the calls go through `Unblocked`, which tells the GC nothing, as they return at
-  * once.
+/** Non-blocking POSIX read, write, and accept wrappers returning `Moved` / `-1` instead of throwing on would-block or
+  * EOF. Descriptors must already be non-blocking; calls go through `Unblocked` to skip GC safepoint transitions.
   */
 object NonBlocking {
 
@@ -22,9 +21,8 @@ object NonBlocking {
     val err = errno.errno
     err == errno.EAGAIN || err == errno.EWOULDBLOCK || err == errno.EINTR
 
-  /** Accepts a new connection on `serverFd`, which must be non-blocking, and returns it non-blocking too. Returns the
-    * client file descriptor, or -1 if no client was accepted. On macOS and FreeBSD that takes the `accept` alone: an
-    * accepted socket has the listening socket's properties, `O_NONBLOCK` among them (see accept(2)).
+  /** Accepts a pending connection on non-blocking `serverFd` and ensures the accepted fd is non-blocking. Returns the
+    * client fd, or `-1` if none is pending. On macOS/FreeBSD, accepted sockets inherit `O_NONBLOCK` from `serverFd`.
     */
   def accept(serverFd: Int): Int = {
     var clientFd = Unblocked.accept(serverFd, null, null)
@@ -41,7 +39,7 @@ object NonBlocking {
     }
   }
 
-  /** Fills `buf` from `fd` between position and limit: what it read, the end of the stream, or that it would block. */
+  /** Non-blocking read from `fd` into `buf`; returns bytes read, `Moved.EndOfStream`, or `Moved.Blocked`. */
   def read(fd: Int, buf: ByteBuffer): Moved =
     NativeBuffer.staged(buf, copyIn = false, copyOut = true)(readAddressable(fd, _))
 
@@ -56,12 +54,12 @@ object NonBlocking {
       Moved(read.toInt)
   }
 
-  /** The most buffers one `readv` or `writev` takes (`IOV_MAX` on macOS and Linux): beyond them, an op takes the rest
-    * on its next submission, as it does what one call did not finish.
+  /** Maximum `iovec` entries per `readv`/`writev` call (`IOV_MAX` on macOS/Linux); remaining buffers are handled on
+    * subsequent submissions.
     */
   inline val MaxBuffers = 1024
 
-  /** Fills `bufs` from `fd` in order, as `read` fills one, with one `readv`. */
+  /** Non-blocking scattering read from `fd` into `bufs` in order via `readv`. */
   def readv(fd: Int, bufs: Array[java.nio.ByteBuffer]): Moved =
     NativeBuffer.staged(bufs, copyIn = false, copyOut = true)(readvAddressable(fd, _))
 
@@ -78,7 +76,7 @@ object NonBlocking {
       Moved.of(read.toLong)
   }
 
-  /** Drains `bufs` into `fd` in order, as `write` drains one, with one `writev`. */
+  /** Non-blocking gathering write from `bufs` in order to `fd` via `writev`. */
   def writev(fd: Int, bufs: Array[java.nio.ByteBuffer]): Moved =
     NativeBuffer.staged(bufs, copyIn = true, copyOut = false)(writevAddressable(fd, _))
 
@@ -95,7 +93,9 @@ object NonBlocking {
     }
   }
 
-  /** Points `vectors` at `bufs`, those with room or bytes remaining, in order, at most `MaxBuffers`: their count. */
+  /** Populates up to `MaxBuffers` entries in `vectors` from the non-empty buffers in `bufs`; returns the count
+    * filled.
+    */
   def fill(vectors: Ptr[uio.iovec], bufs: Array[java.nio.ByteBuffer]): Int = {
     var count = 0
     var i = 0
@@ -112,7 +112,9 @@ object NonBlocking {
     count
   }
 
-  /** Advances `bufs` in order by `bytes` all told, each to its limit before the next. */
+  /** Advances the positions of `bufs` in order by a total of `bytes`, filling each buffer to its limit before moving to
+    * the next.
+    */
   def advance(bufs: Array[java.nio.ByteBuffer], bytes: Long): Unit = {
     var left = bytes
     var i = 0
@@ -124,9 +126,7 @@ object NonBlocking {
     }
   }
 
-  /** Drains `buf` into `fd` between position and limit. Returns the number of bytes written, or -1 if the write would
-    * block.
-    */
+  /** Non-blocking write from `buf` to `fd`; returns bytes written or `Moved.Blocked`. */
   def write(fd: Int, buf: ByteBuffer): Moved =
     NativeBuffer.staged(buf, copyIn = true, copyOut = false)(writeAddressable(fd, _))
 

@@ -13,30 +13,29 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 import scala.util.Failure
 
-/** What a pool whose polls can be made to fail has for the checks to set and to count. */
+/** Fault-injection mixin for schedulers whose poll calls can be forced to fail in tests. */
 trait FailingPolls {
 
-  /** From when this is set, every poll of every worker fails. */
+  /** When `true`, every poll call on every worker fails via `failPoll`. */
   val failing = new AtomicBoolean(false)
 
-  /** How many polls have failed. */
+  /** Total count of injected poll failures. */
   val failedPolls = new AtomicInteger(0)
 
-  /** What a worker's poll does in place of the poller's own while `failing` is set. */
+  /** Increments `failedPolls` and throws a synthetic `IOException`. */
   protected final def failPoll(): Nothing = {
     failedPolls.incrementAndGet()
     throw new IOException("Failed to poll events: injected")
   }
 }
 
-/** A worker whose event queue keeps failing gives it up: it tells the pool, once, which is fatal to the program, and
-  * goes on running its tasks and firing its timers without it, so that the program can unwind. The same of either
-  * poller: a system's suite gives the pool whose polls fail (`failingPool`), which is its poller's to make.
+/** Contract verifying that repeated poll failures cause a worker to abandon its event queue, report a single fatal
+  * failure to the pool, and keep running tasks/timers so the program can unwind. Subclasses supply `failingPool`.
   */
 trait PollFailureContract extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
 
-  /** A pool of `workers` workers whose polls all fail from when its `failing` is set. */
+  /** Creates a `workers`-worker pool whose polls fail whenever `failing` is set. */
   protected def failingPool(workers: Int): EventPollingScheduler & FailingPolls
 
   private def pipe(io: EventPollingScheduler)(using Async): (EventPollingReadable, EventPollingWritable) = {
@@ -46,7 +45,7 @@ trait PollFailureContract extends munit.FunSuite {
     (read.clear(), write.clear())
   }
 
-  /** The failure goes to the thread's uncaught exception handler, as a worker's errors do: kept out of the log here. */
+  /** Runs `body` while suppressing default uncaught-exception logging from expected worker failures. */
   private def quietly[T](body: => T): T = {
     val before = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler((_, _) => ())

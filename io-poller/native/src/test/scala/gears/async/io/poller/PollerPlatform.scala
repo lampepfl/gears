@@ -9,15 +9,15 @@ import gears.async.io.shareable.WorkpoolScheduler
 
 import scala.scalanative.meta.LinktimeInfo
 
-/** The pool backend the shared tests run over on Scala Native: `EventPollingBackend`, over kqueue or epoll by the
-  * system the tests are linked for.
+/** Platform test configuration on Scala Native, selecting `EventPollingBackend` (`epoll` on Linux, `kqueue`
+  * elsewhere).
   */
 object PollerPlatform {
   val name = if LinktimeInfo.isLinux then "epoll" else "kqueue"
 
   val backend: EventPollingBackend.type = EventPollingBackend
 
-  /** Every backend of this platform's, for a check made of each. */
+  /** All Scala Native backends for tests that run against every backend. */
   val all: List[(String, Backend { type Interface = EventPollingOps.type })] = List(
     s"over $name" -> EventPollingBackend
   )

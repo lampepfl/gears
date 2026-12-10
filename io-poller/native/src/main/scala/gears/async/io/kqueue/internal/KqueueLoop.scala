@@ -74,9 +74,7 @@ object KqueueLoop {
 
   def fileIdent(evt: Event): Int = ident(evt).toInt
 
-  /** Runs `op` with a stack-allocated buffer for `nevents` events. Inline, with an inline `op`, so no closure is
-    * allocated.
-    */
+  /** Runs `op` with a stack-allocated buffer for `nevents` events (inlined to avoid closure allocation). */
   inline def pollQueue(nevents: Int)(inline op: EventQueue => Unit): Unit = {
     require(nevents > 0, "Event buffer capacity must be positive")
     // Keep the multiplication outside stackalloc: Scala Native 0.5.11 can
@@ -162,10 +160,8 @@ object KqueueLoop {
     }
   }
 
-  /** Deletes `fd`'s read or write filter, as far as it can: returns whether it is gone. A filter that is already gone
-    * because `fd` was closed, reported as `ENOENT` or `EBADF`, counts as deleted, since kqueue removes a descriptor's
-    * filters when it is closed. Any other failure is returned rather than thrown, since a filter left over only reports
-    * an event the reactor drops.
+  /** Best-effort removal of `fd`'s read or write kqueue filter; returns `true` if removed or already absent
+    * (`ENOENT`/`EBADF`, since closing `fd` removes its filters). Other errors return `false` without throwing.
     */
   def deleteFileIfOpen(kq: Int, fd: Int, read: Boolean): Boolean = {
     var deleted = true
@@ -191,9 +187,7 @@ object KqueueLoop {
     }
   }
 
-  /** An event buffer for `nevents` events, zeroed, in `zone`, for a loop that polls many times: it lives as long as the
-    * zone.
-    */
+  /** Allocates a zeroed `EventQueue` buffer for `nevents` events in `zone` for repeated polling. */
   def allocateQueue(nevents: Int)(using zone: Zone): EventQueue = {
     require(nevents > 0, "Event buffer capacity must be positive")
     alloc[Byte](eventSize * nevents.toCSize)
@@ -203,9 +197,9 @@ object KqueueLoop {
   // stack-allocated one boxes its pointer.
   private val zeroTimeout: Ptr[timespec] = alloc[timespec]()(using Zone.open())
 
-  /** Polls without waiting, so without telling the GC (see `Unblocked`). `trigger` is one change that triggers a user
-    * event of the caller's, made in the same call: with that event to report the call returns at once, where with
-    * nothing to report and a timeout of zero it does not (see `KqueuePoller.PollMarker`).
+  /** Non-blocking poll using the non-`@blocking` binding (no GC safepoint transition; see `Unblocked`). Submits
+    * `trigger` to fire a user event in the same `kevent` call so macOS returns immediately instead of incurring its
+    * ~12us empty zero-timeout delay (see `KqueuePoller.PollMarker`).
     */
   def pollEventsNow(
       kq: Int,
@@ -217,13 +211,13 @@ object KqueueLoop {
     polled(polledEvents)
   }
 
-  /** Polls with a timeout of zero and nothing triggered: at once if there is an event, and otherwise after as long as
-    * the system takes over a timeout of zero, which on macOS is some twelve microseconds, or as soon as one comes.
+  /** Polls with a zero timeout and no marker trigger: returns immediately if events are ready, otherwise incurs the
+    * OS zero-timeout return latency (~12us on macOS) which can catch imminent events cheaply before sleeping.
     */
   def pollEventsBriefly(kq: Int, events: EventQueue, nEvents: Int): Int =
     polled(KqueueUnblocked.kevent(kq, null, 0, events, nEvents, zeroTimeout))
 
-  /** Polls until there is an event, through posixlib's `@blocking` binding, since it waits. */
+  /** Blocking poll until at least one event arrives, using posixlib's `@blocking` binding. */
   def pollEventsForever(
       kq: Int,
       events: EventQueue,
@@ -233,7 +227,7 @@ object KqueueLoop {
     polled(polledEvents)
   }
 
-  /** Polls for up to the timeout, through posixlib's `@blocking` binding, since it may wait. */
+  /** Blocking poll up to `timeout`, using posixlib's `@blocking` binding. */
   def pollEventsTimeout(
       kq: Int,
       events: EventQueue,
@@ -248,16 +242,15 @@ object KqueueLoop {
     polled(polledEvents)
   }
 
-  /** The result of a poll: a signal interrupting it, `EINTR`, reports no events, so the loop turns and polls again; any
-    * other failure, of the kqueue itself, throws.
+  /** Handles the return value of `kevent`: treats `EINTR` as `0` events (so the loop retries) and throws `IOException`
+    * on other errors.
     */
   @alwaysinline private def polled(polledEvents: Int): Int =
     if (polledEvents >= 0) polledEvents
     else if (posixErrno.errno == posixErrno.EINTR) 0
     else throw new IOException(s"Failed to poll events: ${cError()}")
 
-  /** Opens a kqueue.
-    */
+  /** Opens a new `kqueue` file descriptor. */
   def open(): Int = {
     val kq = kevent.kqueue()
     if (kq < 0) {

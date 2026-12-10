@@ -6,7 +6,7 @@ import gears.async.io.shareable.LendingPool
 import java.nio.ByteBuffer
 import scala.scalanative.unsafe.Zone
 
-/** A pool of buffers over native memory, which reads fill with no copy. The memory is a zone's, freed as the pool
+/** Buffer pool backed by native memory allocated in a `Zone` so reads require no copy; the zone is freed when the pool
   * closes.
   */
 final class NativePool(bufferSize: Int, buffers: Int) extends LendingPool(bufferSize, buffers) {

@@ -7,7 +7,7 @@ import gears.async.io.shareable.ReadinessOp
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
-/** The event poller of macOS and FreeBSD: a kqueue, with a filter for each direction of each descriptor it watches. */
+/** macOS/FreeBSD `EventPoller` backed by `kqueue`, registering separate read and write filters per descriptor. */
 trait KqueuePoller(maxEvents: Int) extends EventPoller {
 
   protected final def queueName: String = "kqueue"
@@ -23,10 +23,9 @@ trait KqueuePoller(maxEvents: Int) extends EventPoller {
     KqueueLoop.addUser(events(0), WakeEvent) // edge-triggered, registered once
   }
 
-  /** A user event of this worker's own, which a look that must not wait triggers as it looks, so that there is always
-    * something to report. A `kevent` given a timeout of zero does not return at once when nothing is pending: on macOS
-    * (measured on 27.2) it takes some twelve microseconds, where one with an event to report takes a fraction of one.
-    * The event says nothing: like a wake-up, it is neither a read nor a write, and is passed over.
+  /** Per-worker `EVFILT_USER` event triggered inline during non-blocking polls so `kevent` always has an event to
+    * return immediately. On macOS, a zero-timeout `kevent` with no pending events takes ~12us vs <1us when an event is
+    * ready; this marker event is ignored during dispatch.
     */
   private val PollMarker = 1.toUSize
   KqueueLoop.createAndRegisterEvents(kq, 1) { events =>
@@ -35,8 +34,8 @@ trait KqueuePoller(maxEvents: Int) extends EventPoller {
   private val markerTrigger = KqueueLoop.allocateQueue(1)(using zone)
   KqueueLoop.triggerUser(markerTrigger(0), PollMarker)
 
-  /** A filter for the direction that came, edge-triggered, or the one that went taken off: the other is left as it is.
-    * A filter already gone because its descriptor closed is no failure of taking it off.
+  /** Adds an edge-triggered filter for a newly watched direction or removes a dropped direction without disturbing the
+    * other direction. Ignores errors when `certain` is `false` (e.g., descriptor already closed).
     */
   protected final def watch(fd: Int, before: Int, after: Int, certain: Boolean): Unit = {
     val came = after & ~before
@@ -52,8 +51,8 @@ trait KqueuePoller(maxEvents: Int) extends EventPoller {
       KqueueLoop.addFile(changes(0), fd, read, clear = true)
     }
 
-  /** How much `event` reports its descriptor ready for, bytes to read or room to write, unless it also reports the end
-    * of the stream or an error, which no later event follows.
+  /** Returns the byte count reported in `event.data`, or `ReadinessOp.Unknown` if `event` also signals EOF or an error
+    * (since no further readiness events will follow).
     */
   private def available(event: KqueueLoop.Event): Long =
     if KqueueLoop.isEOF(event) || KqueueLoop.isError(event) then ReadinessOp.Unknown
@@ -69,24 +68,23 @@ trait KqueuePoller(maxEvents: Int) extends EventPoller {
   protected final def trigger(): Unit =
     KqueueLoop.createAndRegisterEvents(kq, 1)(events => KqueueLoop.triggerUser(events(0), WakeEvent))
 
-  /** With work left the look must not be kept: the one that triggers the marker. */
+  /** Non-blocking poll using the `PollMarker` trigger so it returns immediately while the worker has pending work. */
   protected final def lookNow(): Int = pollKqueue(0)
 
-  /** With a timeout of zero and no marker: where nothing is pending, what the system takes over a timeout of zero is a
-    * wait of microseconds that an answer on its way ends, at less than a poll that puts the thread to sleep costs.
+  /** Pre-sleep zero-timeout poll without the marker trigger, leveraging macOS's brief empty-poll delay (~12us) to catch
+    * imminent events more cheaply than parking the thread.
     */
   override protected final def lookBeforeWaiting(): Int = pollBriefly()
 
   protected final def waitFor(timeout: Long): Int = pollKqueue(timeout)
 
-  /** One poll of the kqueue into `events` by a worker about to wait: at once if there is something, and otherwise for
-    * as long as the system takes over a timeout of zero (see `KqueueLoop.pollEventsBriefly`). The number of events.
+  /** Zero-timeout pre-sleep poll into `events` without triggering `PollMarker` (see `KqueueLoop.pollEventsBriefly`).
+    * Returns the number of events retrieved.
     */
   protected def pollBriefly(): Int = KqueueLoop.pollEventsBriefly(kq, events, maxEvents)
 
-  /** One poll of the kqueue into `events`: without waiting if `timeout` is 0, for at most `timeout` nanoseconds if it
-    * is positive, and until there is something if it is negative. The number of events, the marker among them where it
-    * did not wait.
+  /** Polls the kqueue into `events`: non-blocking with `PollMarker` if `timeout == 0`, waiting up to `timeout`
+    * nanoseconds if positive, or blocking indefinitely if negative. Returns the number of events retrieved.
     */
   protected def pollKqueue(timeout: Long): Int =
     if timeout == 0 then KqueueLoop.pollEventsNow(kq, markerTrigger, events, maxEvents)

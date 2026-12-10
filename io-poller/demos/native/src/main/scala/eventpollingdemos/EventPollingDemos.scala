@@ -7,11 +7,10 @@ import gears.io.demos.{DemoBackends, DemoCommands, DemoRunner}
 
 import scala.scalanative.meta.LinktimeInfo
 
-/** The gears demos over the native backend: the testkit's demo command line (`DemoCommands`), run as
-  * `sbt "ioPollerDemosNative/run <command>"`. The backend is over the event queue of the system the program is linked
-  * for. `eventpolling`, the default, is whichever that is; it is also offered by the queue's own name, `epoll` on Linux
-  * and `kqueue` on macOS and FreeBSD, and the other's name is not a backend of the program. It has every capability the
-  * demos ask for.
+/** Gears I/O demos over the Scala Native backend (`DemoCommands`), invoked via
+  * `sbt "ioPollerDemosNative/run <command>"`. Selects the OS event queue at link time (`epoll` on Linux, `kqueue` on
+  * macOS/FreeBSD), exposed as both `eventpolling` (default) and the platform-specific queue name. Supports all demo
+  * capabilities.
   */
 object EventPollingDemos {
   private object Runner extends DemoRunner[EventPollingBackend.Interface] {
@@ -20,7 +19,7 @@ object EventPollingDemos {
       Io.run(using backend)(program)
   }
 
-  /** The event queue of the system this program is linked for. */
+  /** Name of the OS event queue selected at link time (`"epoll"` on Linux, `"kqueue"` elsewhere). */
   val queue: String = if LinktimeInfo.isLinux then "epoll" else "kqueue"
 
   val backends: DemoBackends = DemoBackends(Seq("eventpolling" -> Runner, queue -> Runner), default = "eventpolling")

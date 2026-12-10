@@ -1,7 +1,7 @@
 package gears.async.io
 package eventpolling
 
-/** What the native backend's types refuse as a program is compiled. */
+/** Compile-time negative typing tests for the native event-polling backend. */
 class EventPollerTypingSuite extends munit.FunSuite {
 
   test("a file is no handle a poller listens for, nor one a waiting read is built on") {

@@ -12,29 +12,27 @@ import scala.scalanative.unsafe.*
 import Sockets.Flavor
 import Sockets.Transport
 
-/** Either kind of socket address, as the system calls take them. */
+/** Union of IP and Unix socket address types accepted by POSIX socket calls. */
 type SocketAddress = IpSocketAddress | UnixAddress
 
-/** What a POSIX backend's socket handle says of its socket: what the options and the address calls ask. */
+/** Interface exposed by POSIX socket handles for querying socket options and addresses. */
 trait PosixSocket extends BaseHandle {
   def fd: Int
 
-  /** The kind of socket it is, which says what options apply to it. */
+  /** Socket kind used to validate applicable `SocketOption`s. */
   def kind: SocketOption.Kind
 
-  /** Whether it is an IPv6 socket, which is then dual stack. */
+  /** Whether this handle wraps a dual-stack IPv6 socket. */
   def ipv6: Boolean
 }
 
-/** A listener's part of `PosixSocket`: the options it was opened with, of which it gives each connection it accepts
-  * those that are a connection's.
-  */
+/** Extension of `PosixSocket` for listeners, storing the options to inherit onto accepted connections. */
 trait PosixListener extends PosixSocket {
   def accepting: SocketOptions
 }
 
-/** The socket file a Unix socket bound, to remove as the socket closes, if it is still that file: a listener that took
-  * the path since replaced it with its own, which must stay.
+/** Tracks a bound Unix socket file so it is unlinked on close only if the path still refers to the same inode (leaving
+  * any newer socket at that path intact).
   */
 final class UnixBinding(val path: String, file: PosixFileOps.FileId) {
   def remove(): Unit = Zone.acquire { implicit z =>
@@ -42,9 +40,9 @@ final class UnixBinding(val path: String, file: PosixFileOps.FileId) {
   }
 }
 
-/** Opens a POSIX backend's sockets, non-blocking, each as the backend's own kind of handle, which the backend makes
-  * from the descriptor (`makeConnection` and the rest): the socket calls are here, and what a handle is is the
-  * backend's. Writing to a socket whose peer has gone fails with `EPIPE` rather than raising `SIGPIPE`.
+/** Shared non-blocking POSIX socket creation/accept/connect logic parameterized by backend handle factories
+  * (`makeConnection`, etc.). Sockets are configured so writes to a closed peer fail with `EPIPE` rather than raising
+  * `SIGPIPE`.
   */
 trait PosixSocketOpener {
   type Connection <: PosixSocket
@@ -60,7 +58,7 @@ trait PosixSocketOpener {
       owner: HandleOwner
   ): Listener
 
-  /** A stream socket whose connect to `address` has begun, and may have gone through (`finishConnect`). */
+  /** Opens a non-blocking stream socket and initiates a connection to `address` (complete via `finishConnect`). */
   final def startConnect(address: SocketAddress, options: SocketOptions, owner: HandleOwner): Connection = {
     val kind = if isIp(address) then SocketOption.Kind.Connection else SocketOption.Kind.UnixConnection
     val ipv6 = flavorOf(address) == Flavor.IPv6
@@ -71,14 +69,14 @@ trait PosixSocketOpener {
     handleOf(fd)(makeConnection(fd, kind, ipv6, owner))
   }
 
-  /** Whether `socket`'s connect has gone through; throws its failure if it has failed. */
+  /** Returns `true` if `socket` finished connecting, `false` if still in progress, or throws on failure. */
   final def finishConnect(socket: Connection): Boolean = {
     PosixSockets.checkConnect(socket.fd)
     PosixSockets.isConnected(socket.fd)
   }
 
-  /** A stream socket bound to `address` and listening. An IP one binds as `SO_REUSEADDR` does, a port whose earlier
-    * connections linger in `TIME_WAIT` taken (see `IpStreams.listen`); a Unix one replaces a socket file at its path.
+  /** Opens a non-blocking listening socket bound to `address`. IP listeners enable `SO_REUSEADDR` so ports in
+    * `TIME_WAIT` can be reused (see `IpStreams.listen`); Unix listeners unlink any stale socket file at the path first.
     */
   final def listen(address: SocketAddress, options: SocketOptions, owner: HandleOwner): Listener = {
     val ip = isIp(address)
@@ -98,8 +96,8 @@ trait PosixSocketOpener {
     handleOf(fd, bound)(makeListener(fd, kind, ipv6, options, bound, owner))
   }
 
-  /** A connection pending on `listener`, accepted, with the options the listener gives its connections, and of its
-    * listener's run; null if there is none.
+  /** Accepts one pending connection on `listener`, applies inherited connection options, and returns a handle owned by
+    * `listener`'s run—or `null` if none is pending.
     */
   final def accept(listener: Listener): Connection | Null = {
     val fd = NonBlocking.accept(listener.fd)
@@ -117,8 +115,8 @@ trait PosixSocketOpener {
     }
   }
 
-  /** A datagram socket bound to `local`, if given, and connected to `remote`, if given, of kind `kind`, as the handle
-    * `make` makes of its descriptor, whether it is IPv6, and the socket file it bound, if any.
+  /** Opens a non-blocking datagram socket of `kind`, optionally bound to `local` and connected to `remote`, passing the
+    * fd, IPv6 flag, and optional `UnixBinding` to `make`.
     */
   final def openDatagram[D](
       local: SocketAddress | Null,
@@ -143,7 +141,9 @@ trait PosixSocketOpener {
     handleOf(fd, bound)(make(fd, ipv6, bound, owner))
   }
 
-  /** The address `socket` is bound to, or with `peer` its peer's. Fails on a closed handle, as its ops do. */
+  /** Queries the local (`peer = false`) or remote (`peer = true`) address of `socket` under a work claim so closed
+    * handles fail cleanly.
+    */
   final def addressOf(socket: PosixSocket, peer: Boolean): SocketAddress = {
     socket.claimWork()
     try PosixSockets.addressOf(socket.fd, peer)
@@ -163,12 +163,11 @@ trait PosixSocketOpener {
       }
   }
 
-  /** Applies `options` to the socket `fd`, of kind `kind`, as it opens, before it binds (see `SocketOption.opening`).
-    */
+  /** Applies opening `options` for `kind` to `fd` before binding (see `SocketOption.opening`). */
   protected final def applyOptions(fd: Int, ipv6: Boolean, options: SocketOptions, kind: SocketOption.Kind): Unit =
     for (option, value) <- SocketOption.opening(options, kind) do PosixSocketOptions.set(fd, ipv6, option, value)
 
-  /** Opens a non-blocking socket and runs `setup` on it, closing it again if `setup` fails. */
+  /** Opens a non-blocking socket for `address`/`transport`, runs `setup`, and closes the fd if `setup` throws. */
   protected final def socketFor(address: SocketAddress, transport: Transport)(setup: Int => Unit): Int = {
     val flavor = flavorOf(address)
     val fd = PosixSockets.open(flavor, transport)
@@ -184,9 +183,7 @@ trait PosixSocketOpener {
     }
   }
 
-  /** The handle `make` makes of the open socket `fd`; if it can't be made, the socket is closed, and what it bound
-    * removed.
-    */
+  /** Constructs a handle for `fd` via `make`; if construction throws, closes `fd` and removes `bound` if non-null. */
   protected final def handleOf[H](fd: Int, bound: UnixBinding | Null = null)(make: => H): H =
     try make
     catch {
@@ -196,7 +193,7 @@ trait PosixSocketOpener {
         throw t
     }
 
-  /** Binds `fd`, and returns the socket file it bound if `address` is a Unix path. */
+  /** Binds `fd` to `address`, returning a `UnixBinding` for Unix socket paths or `null` for IP addresses. */
   protected final def bindTo(fd: Int, address: SocketAddress): UnixBinding | Null = address match {
     case UnixAddress(path) =>
       Checks.unix(UnixAddress(path))

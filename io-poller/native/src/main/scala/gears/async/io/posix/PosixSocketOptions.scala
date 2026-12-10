@@ -4,8 +4,8 @@ package posix
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.sys.socket
 
-/** The interface's socket options as the system's, set and read on a socket's descriptor. `ipv6` says whether the
-  * socket is an IPv6 one, dual stack, whose don't-fragment option is IPv6's and covers what it sends to IPv4 peers too.
+/** Maps Gears `SocketOption`s to POSIX `setsockopt`/`getsockopt` calls. When `ipv6` is `true` (dual-stack IPv6
+  * socket), IPv6 don't-fragment options are used and apply to IPv4-mapped traffic as well.
   */
 object PosixSocketOptions {
 
@@ -53,7 +53,7 @@ object PosixSocketOptions {
       PosixSockets.setIntOption(fd, socket.SOL_SOCKET, PosixSockets.SO_REUSEPORT, on, "SO_REUSEPORT")
   }
 
-  /** `option`'s value on `fd`, as the system has it. */
+  /** Reads the current OS value of `option` from `fd`. */
   def get(fd: Int, ipv6: Boolean, option: SocketOption[?]): Any = option match {
     case SocketOption.NoDelay =>
       PosixSockets.intOption(fd, PosixSockets.IPPROTO_TCP, PosixSockets.TCP_NODELAY, "TCP_NODELAY") != 0

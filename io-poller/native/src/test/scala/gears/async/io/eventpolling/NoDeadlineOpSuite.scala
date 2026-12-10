@@ -21,7 +21,7 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
-/** An op like a read: it has no deadline of its own, and only a time limit puts it on the heap. */
+/** Test operation with no intrinsic deadline (like a read): only an explicit timeout puts it on the timer heap. */
 private[eventpolling] final class WaitingOp extends RepeatableAbstractTimerHeapOp, HeldOnOwnKind[WaitingOp] {
   def wakeup(resumedAt: Long): Try[Unit] = WorkpoolScheduler.SuccessUnit
 }
@@ -38,7 +38,7 @@ private[eventpolling] object WaitingBackend extends Backend {
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T = ???
 }
 
-/** One worker, so that a task runs until it suspends, and in the order it was submitted. */
+/** Single-worker test scheduler executing tasks cooperatively in submission order. */
 private[eventpolling] final class WaitingScheduler
     extends WorkpoolScheduler[WaitingOps.type](WaitingBackend, WaitingOps, 1)
     with NativeSuspend {

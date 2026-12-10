@@ -11,23 +11,21 @@ import scala.scalanative.unsigned.*
 
 import PosixErr.cError
 
-/** Opening the descriptors every POSIX backend's handles are: regular files, FIFOs and pipes, non-blocking. Writing to
-  * a pipe or FIFO whose reader has gone fails with `EPIPE` rather than raising `SIGPIPE`, which would end the process:
-  * on macOS those opened for writing get `F_SETNOSIGPIPE`, and elsewhere the signal is ignored (`SigPipe`).
+/** Helpers for opening non-blocking POSIX file descriptors (regular files, FIFOs, and pipes). Configures write ends of
+  * pipes and FIFOs so writing after the reader closes returns `EPIPE` instead of terminating the process with
+  * `SIGPIPE` (using `F_SETNOSIGPIPE` on macOS, or ignoring `SIGPIPE` process-wide via `SigPipe` elsewhere).
   */
 object Descriptors {
 
-  /** The `ioctl` request that sets or clears non-blocking mode, `_IOW('f', 126, int)` on macOS and FreeBSD. posixlib
-    * does not define it.
-    */
+  /** `ioctl` request (`_IOW('f', 126, int)`) to toggle non-blocking mode on macOS/FreeBSD (missing from posixlib). */
   private inline val FIONBIO = 0x8004667eL
 
   def closeHandle(fd: Int): Unit = {
     if unistd.close(fd) != 0 then throw new IOException(s"Failed to close descriptor: ${cError()}")
   }
 
-  /** Puts `fd` in non-blocking mode: on macOS and FreeBSD with one `ioctl(FIONBIO)`, elsewhere with `fcntl`, which
-    * takes two calls, to read the flags and to set them again.
+  /** Enables non-blocking mode on `fd` using a single `ioctl(FIONBIO)` on macOS/FreeBSD, or `fcntl` get/set flags
+    * elsewhere.
     */
   def setNonBlocking(fd: Int): Unit = {
     val failed =
@@ -42,7 +40,7 @@ object Descriptors {
     if failed then throw new IOException(s"Failed to set socket descriptor to non-blocking: ${cError()}")
   }
 
-  /** Opens a regular file; anything else is refused. */
+  /** Opens an existing regular file at `path` (rejecting non-regular files). */
   def openFile(path: String, write: Boolean): Int = {
     val fd = openNonBlocking(path, write)
     try if !isKind(fd, stat.S_ISREG) then throw new IOException(s"Not a regular file: $path")
@@ -54,7 +52,9 @@ object Descriptors {
     fd
   }
 
-  /** Opens a FIFO without blocking; anything else is refused. Opening one for writing fails while it has no reader. */
+  /** Opens an existing FIFO at `path` non-blockingly (rejecting non-FIFOs; opening for writing fails if no reader is
+    * attached).
+    */
   def openFifo(path: String, write: Boolean): Int = {
     val fd = openNonBlocking(path, write)
     try {
@@ -68,7 +68,7 @@ object Descriptors {
     fd
   }
 
-  /** A pipe, as its read end and its write end, both non-blocking. */
+  /** Creates a non-blocking pipe and returns `(readFd, writeFd)`. */
   def pipe(): (Int, Int) = {
     val ends = stackalloc[CInt](2)
     if unistd.pipe(ends) < 0 then throw new IOException(s"Failed to create pipe: ${cError()}")
@@ -99,14 +99,13 @@ object Descriptors {
     kind(info.st_mode) != 0
   }
 
-  /** macOS's `fcntl` command for a pipe or FIFO's write end that makes a write after the reader has closed fail with
-    * `EPIPE` instead of raising `SIGPIPE`. posixlib does not define it.
+  /** macOS `fcntl` command suppressing `SIGPIPE` on a pipe/FIFO write fd so closed-reader writes return `EPIPE`
+    * (missing from posixlib).
     */
   private inline val F_SETNOSIGPIPE = 73
 
-  /** Stops writes to `fd`, a pipe or FIFO's write end, from raising `SIGPIPE`: on macOS with `F_SETNOSIGPIPE`;
-    * elsewhere, Linux and FreeBSD, which have no per-descriptor equivalent, by ignoring the signal for the process
-    * (`SigPipe`).
+  /** Prevents writes to pipe/FIFO write fd `fd` from raising `SIGPIPE` (via `F_SETNOSIGPIPE` on macOS, or by ignoring
+    * `SIGPIPE` process-wide via `SigPipe` on Linux/FreeBSD).
     */
   private def noSigPipe(fd: Int): Unit =
     if LinktimeInfo.isMac then { // a link-time condition, kept apart from the runtime one

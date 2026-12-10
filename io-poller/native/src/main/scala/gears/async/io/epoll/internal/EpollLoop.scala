@@ -12,9 +12,9 @@ import scala.scalanative.posix.unistd
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
-/** epoll's calls that posixlib does not bind as this loop needs them. Its `epoll_wait` is `@blocking`, which tells the
-  * GC that the thread is leaving (see `gears.async.io.posix.Unblocked`): a look that does not wait is bound here
-  * without. And it has no wait to the nanosecond, which `epoll_pwait2` is (Linux 5.11, glibc 2.35).
+/** Custom `epoll` FFI bindings not provided by posixlib in the form needed here: a non-`@blocking` `epoll_wait` for
+  * zero-timeout polls without GC safepoint transitions (see `gears.async.io.posix.Unblocked`), and `epoll_pwait2` for
+  * nanosecond timeouts (Linux 5.11+, glibc 2.35+).
   */
 @extern
 private[epoll] object EpollUnblocked {
@@ -29,8 +29,8 @@ private[epoll] object EpollUnblocked {
     extern
 }
 
-/** An epoll instance and its events, over posixlib's `scala.scalanative.linux.epoll`, which owns the layout of an
-  * event: buffers are opaque, and read through its accessors.
+/** Low-level Linux `epoll` and `eventfd` wrapper over `scala.scalanative.linux.epoll`. Event buffers are opaque and
+  * accessed through this object's accessors.
   */
 object EpollLoop {
 
@@ -47,10 +47,10 @@ object EpollLoop {
   private val ReadHangUp = epoll.EPOLLRDHUP
   private val EdgeTriggered = epoll.EPOLLET
 
-  /** What a read waits for: bytes, or the end of the stream, which a peer's hang-up or an error also is. */
+  /** Epoll flags waking readers: readable data, peer half-close (`EPOLLRDHUP`), hang-up, or error. */
   private val Readable = In | ReadHangUp | epoll.EPOLLHUP | epoll.EPOLLERR
 
-  /** What a write waits for: room, or that there will never be any. */
+  /** Epoll flags waking writers: writable space, hang-up, or error. */
   private val Writable = Out | epoll.EPOLLHUP | epoll.EPOLLERR
 
   def open(): Int = {
@@ -59,7 +59,7 @@ object EpollLoop {
     ep
   }
 
-  /** A descriptor that `signal` makes readable, until `drain` takes what was signalled. */
+  /** Creates a non-blocking, close-on-exec `eventfd` made readable by `signal` until cleared by `drain`. */
   def openEventFd(): Int = {
     val fd = eventfd.eventfd(0.toUInt, eventfd.EFD_CLOEXEC | eventfd.EFD_NONBLOCK)
     if fd < 0 then throw new IOException(s"Failed to open an eventfd: ${cError()}")
@@ -68,7 +68,7 @@ object EpollLoop {
 
   def close(fd: Int): Unit = unistd.close(fd): Unit
 
-  /** An event buffer for `nevents` events, in `zone`. */
+  /** Allocates an `EventQueue` buffer holding up to `nevents` events in `zone`. */
   def allocateQueue(nevents: Int)(using zone: Zone): EventQueue = {
     require(nevents > 0, "Event buffer capacity must be positive")
     alloc[Byte](eventSize * nevents.toCSize)
@@ -83,35 +83,37 @@ object EpollLoop {
   private def interest(read: Boolean, write: Boolean): Int =
     (if read then In | ReadHangUp else 0) | (if write then Out else 0) | EdgeTriggered
 
-  /** Registers `fd`, edge-triggered, for reading, writing or both: reported at once if it is ready now. */
+  /** Adds an edge-triggered epoll registration for `fd` (read, write, or both); triggers immediately if already
+    * ready.
+    */
   def add(ep: Int, fd: Int, read: Boolean, write: Boolean): Unit =
     if control(ep, Add, fd, interest(read, write)) < 0 then
       throw new IOException(s"Failed to register descriptor $fd: ${cError()}")
 
-  /** Changes what `fd` is registered for, which reports it anew if it is ready for that now. */
+  /** Updates the edge-triggered interest flags for `fd`, re-arming notifications if already ready. */
   def modify(ep: Int, fd: Int, read: Boolean, write: Boolean): Unit =
     if control(ep, Modify, fd, interest(read, write)) < 0 then
       throw new IOException(s"Failed to change descriptor $fd's registration: ${cError()}")
 
-  /** As `modify`, as far as it can: a registration already gone, as its descriptor's close takes it, is no failure. */
+  /** Best-effort `modify` that ignores errors when `fd` was already closed and removed from epoll. */
   def modifyIfOpen(ep: Int, fd: Int, read: Boolean, write: Boolean): Unit =
     control(ep, Modify, fd, interest(read, write)): Unit
 
-  /** Takes `fd`'s registration off, as far as it can. */
+  /** Best-effort removal of `fd`'s epoll registration. */
   def deleteIfOpen(ep: Int, fd: Int): Unit = control(ep, Delete, fd, 0): Unit
 
-  /** Registers the eventfd `fd`, not edge-triggered: reported for as long as it has not been drained. */
+  /** Registers an `eventfd` with level-triggered `EPOLLIN` so it remains ready until drained. */
   def addEventFd(ep: Int, fd: Int): Unit =
     if control(ep, Add, fd, In) < 0 then throw new IOException(s"Failed to register an eventfd: ${cError()}")
 
-  /** Makes the eventfd readable: whether it is, a counter already at its most being readable already. */
+  /** Signals the `eventfd` (making it readable); returns `true` on success or if the counter is already saturated. */
   def signal(fd: Int): Boolean = {
     val one = stackalloc[CUnsignedLongLong]()
     !one = 1.toULong
     EpollUnblocked.write(fd, one, 8.toCSize) >= 0 || posixErrno.errno == posixErrno.EAGAIN
   }
 
-  /** Takes what was signalled, so that the eventfd is readable again only once it is signalled again. */
+  /** Drains the `eventfd` counter so it stays non-readable until signaled again. */
   def drain(fd: Int): Unit = {
     val count = stackalloc[CUnsignedLongLong]()
     EpollUnblocked.read(fd, count, 8.toCSize): Unit
@@ -122,7 +124,7 @@ object EpollLoop {
     else if posixErrno.errno == posixErrno.EINTR then 0
     else throw new IOException(s"Failed to poll events: ${cError()}")
 
-  /** Polls without waiting, so without telling the GC. */
+  /** Non-blocking zero-timeout poll using the non-`@blocking` binding (no GC transition). */
   def pollNow(ep: Int, events: EventQueue, nEvents: Int): Int =
     polled(EpollUnblocked.epoll_wait(ep, events, nEvents, 0))
 
@@ -138,7 +140,7 @@ object EpollLoop {
     polled(EpollUnblocked.epoll_pwait2(ep, events, nEvents, limit, null))
   }
 
-  /** The descriptor the `index`th event of `events` is for. */
+  /** File descriptor associated with the event at `index`. */
   def fd(events: EventQueue, index: Int): Int = {
     val data = stackalloc[CUnsignedLongLong]()
     epoll.scalanative_epoll_event_get(events, index, null, data)
@@ -151,9 +153,9 @@ object EpollLoop {
     (!value).toInt
   }
 
-  /** Whether the `index`th event says its descriptor is ready to be read, or will never be. */
+  /** Returns whether the event at `index` indicates read readiness, EOF, hang-up, or error. */
   def isReadable(events: EventQueue, index: Int): Boolean = (bits(events, index) & Readable) != 0
 
-  /** Whether the `index`th event says its descriptor is ready to be written, or will never be. */
+  /** Returns whether the event at `index` indicates write readiness, hang-up, or error. */
   def isWritable(events: EventQueue, index: Int): Boolean = (bits(events, index) & Writable) != 0
 }

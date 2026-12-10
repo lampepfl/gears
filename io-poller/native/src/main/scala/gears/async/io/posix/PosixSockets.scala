@@ -56,9 +56,8 @@ object PosixSockets {
   /** posixlib does not expose `SO_NOSIGPIPE`; these are its values on macOS and FreeBSD. */
   private val SO_NOSIGPIPE: CInt = if (scala.scalanative.meta.LinktimeInfo.isFreeBSD) 0x0800 else 0x1022
 
-  /** Makes writing to a socket whose peer has gone fail with `EPIPE` instead of raising `SIGPIPE`, which would end the
-    * whole process. Every socket created here gets it: on macOS and FreeBSD as the socket's own `SO_NOSIGPIPE`;
-    * elsewhere, Linux among them, which has no such option, by ignoring the signal for the process (`SigPipe`).
+  /** Configures `fd` so writes to a closed peer return `EPIPE` instead of terminating the process with `SIGPIPE`
+    * (`SO_NOSIGPIPE` on macOS/FreeBSD, or process-wide `SIGPIPE` ignore via `SigPipe` on Linux and elsewhere).
     */
   def setNoSigPipe(fd: Int): Unit =
     if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then {
@@ -68,9 +67,8 @@ object PosixSockets {
         throw new IOException(s"Failed to set SO_NOSIGPIPE: ${cError()}")
     } else SigPipe.ignored: Unit
 
-  /** The backlog listeners ask for. The kernel caps it at its own limit (`kern.ipc.somaxconn` on macOS, 128 unless
-    * raised; `net.core.somaxconn` on Linux), so asking for more than `SOMAXCONN` lets a raised limit take effect:
-    * connections that arrive while the queue is full are reset, which a burst of clients sees.
+  /** Requested `listen(2)` backlog. The kernel clamps this to its own limit (`kern.ipc.somaxconn` /
+    * `net.core.somaxconn`), so requesting more than `SOMAXCONN` lets raised system limits take effect under bursts.
     */
   def maxConnections: Int = 4096
 
@@ -78,8 +76,8 @@ object PosixSockets {
   private def unixSocketAddrLen(pathLength: Int): socket.socklen_t =
     (sizeOf[socket.sa_family_t].toInt + pathLength + 1).toUInt
 
-  /** Binds `fd` to the Unix path `sock`, replacing a socket file there if `removeExisting`, but no other kind of file,
-    * which fails the bind; returns the bound file's identity, for removing it on close only if it is still that file.
+  /** Binds `fd` to Unix socket path `sock`, optionally unlinking a pre-existing socket file if `removeExisting` (never
+    * deleting non-socket files). Returns the bound file's `FileId` so close unlinks it only if unchanged.
     */
   def bindUnixAddr(fd: Int, sock: String, removeExisting: Boolean): PosixFileOps.FileId = {
     Sockets.checkUnixPathLength(sock)
@@ -119,17 +117,15 @@ object PosixSockets {
       throw new IOException(s"Failed to set SO_REUSEADDR: ${cError()}")
   }
 
-  /** `IPPROTO_TCP`, and its options, which posixlib does not all have: the keepalive ones differ between macOS and
-    * Linux.
-    */
+  /** `IPPROTO_TCP` and TCP socket option constants missing from posixlib (keepalive option numbers differ by OS). */
   inline val IPPROTO_TCP = 6
   inline val TCP_NODELAY = 1
   def TCP_KEEPIDLE: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x10 else 4 // TCP_KEEPALIVE on macOS
   def TCP_KEEPINTVL: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x101 else 5
   def TCP_KEEPCNT: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x102 else 6
 
-  /** Don't-fragment: `IP_DONTFRAG` on macOS and FreeBSD; on Linux `IP_MTU_DISCOVER`, `IP_PMTUDISC_DO` for on and
-    * `IP_PMTUDISC_DONT` for off. `IPV6_DONTFRAG` is the same on both.
+  /** IPv4/IPv6 don't-fragment option constants (`IP_DONTFRAG` on macOS/FreeBSD; `IP_MTU_DISCOVER` with
+    * `IP_PMTUDISC_DO`/`IP_PMTUDISC_DONT` on Linux; `IPV6_DONTFRAG` on both).
     */
   inline val IPPROTO_IP = 0
   inline val IPPROTO_IPV6 = 41
@@ -140,7 +136,7 @@ object PosixSockets {
   inline val IPV6_DONTFRAG = 62
   def SO_REUSEPORT: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x200 else 15
 
-  /** Sets an `int` socket option, failing with an `IOException` that names it as `what`. */
+  /** Sets an integer socket option, throwing an `IOException` mentioning `what` on failure. */
   def setIntOption(fd: Int, level: Int, name: Int, value: Int, what: String): Unit = {
     val v = stackalloc[CInt]()
     !v = value
@@ -148,7 +144,7 @@ object PosixSockets {
       throw new IOException(s"Failed to set $what: ${cError()}")
   }
 
-  /** Reads an `int` socket option, failing with an `IOException` that names it as `what`. */
+  /** Reads an integer socket option, throwing an `IOException` mentioning `what` on failure. */
   def intOption(fd: Int, level: Int, name: Int, what: String): Int = {
     val v = stackalloc[CInt]()
     val length = stackalloc[socket.socklen_t]()
@@ -158,8 +154,8 @@ object PosixSockets {
     !v
   }
 
-  /** Makes an IPv6 socket dual stack, taking IPv4 peers as IPv4-mapped addresses, as the JDK's are: the default on
-    * macOS and Linux, set all the same, since FreeBSD's is the other way. Call it before `bind`.
+  /** Clears `IPV6_V6ONLY` so an IPv6 socket accepts IPv4-mapped peers (matching JDK defaults and overriding FreeBSD's
+    * default). Must be called before `bind`.
     */
   def setDualStack(fd: Int): Unit = {
     val off = stackalloc[CInt]()
@@ -192,7 +188,7 @@ object PosixSockets {
   /** Binds `address`. Port zero asks the OS to choose a free port. */
   def bindIp(fd: Int, address: IpSocketAddress): Unit = withIpSocketAddr(address)(bindAddr(fd, _, _))
 
-  /** Starts connecting `fd` to `address`, as `connectUnixAddr` does. */
+  /** Initiates a non-blocking IP connection on `fd` to `address`. */
   def connectIp(fd: Int, address: IpSocketAddress): Unit = withIpSocketAddr(address)(connectAddr(fd, _, _))
 
   private def bindAddr(fd: Int, addr: Ptr[socket.sockaddr], length: socket.socklen_t): Unit = {
@@ -248,8 +244,8 @@ object PosixSockets {
     addr.asInstanceOf[Ptr[socket.sockaddr]]
   }
 
-  /** Decodes an IP socket address filled in by the kernel: an IPv4 peer of a dual-stack socket, IPv4-mapped and with no
-    * scope, as the IPv4 address it is, as the JDK reports it.
+  /** Decodes a kernel-populated IP `sockaddr`, unwrapping unscoped IPv4-mapped IPv6 addresses to IPv4 (matching JDK
+    * behavior).
     */
   def decodeIp(addr: Ptr[socket.sockaddr]): IpSocketAddress = {
     val family = addr.sa_family.toInt
@@ -269,14 +265,10 @@ object PosixSockets {
     } else throw new IOException(s"Unsupported address family $family")
   }
 
-  /** Receive one packet, and its sender if `sender` is given, with `senderLength` set to its capacity before each call;
-    * both are null for a caller that does not want it. Returns -1 if a non-blocking socket has no packet ready; zero is
-    * a valid empty datagram, not EOF. A packet larger than capacity fills it, the rest being dropped, as the JDK and
-    * Network.framework drop it, and the count returned is the bytes that fitted: the packet is consumed either way, so
-    * failing would only lose what fitted.
-    *
-    * With `recvfrom`, whose arguments are the call's own: a `recvmsg` needs a message header and a vector built for it,
-    * each try, which is most of what a try that finds nothing costs here.
+  /** Receives one packet via `recvfrom` (avoiding `recvmsg` header/iovec setup overhead on empty polls), optionally
+    * writing the sender into `sender`/`senderLength` (both `null` if unwanted). Returns `-1` if no packet is ready (`0`
+    * is a valid empty datagram, not EOF). Packets larger than `capacity` are truncated and the copied byte count is
+    * returned.
     */
   def receiveDatagram(
       fd: Int,
@@ -296,8 +288,8 @@ object PosixSockets {
     } else read.toInt
   }
 
-  /** Sends `bufs`, in order, as one datagram, with one `sendmsg`, to `destination` if given: true once sent, consuming
-    * them, false if it would block, as `sendDatagram`.
+  /** Sends the remaining bytes of `bufs` in order as one datagram via `sendmsg` (to `destination` if non-null, or to
+    * the connected peer), consuming them. Returns `true` if sent, or `false` if the socket would block.
     */
   def sendDatagram(
       fd: Int,
@@ -391,7 +383,7 @@ object PosixSockets {
       }
     }
 
-  /** Whether the stream socket `fd` has a peer: so once its connect, begun without blocking, has gone through. */
+  /** Returns `true` if non-blocking stream socket `fd` is now connected to a peer. */
   def isConnected(fd: Int): Boolean = {
     val storage = stackalloc[socket.sockaddr_storage]()
     val length = stackalloc[socket.socklen_t]()
@@ -399,8 +391,8 @@ object PosixSockets {
     socket.getpeername(fd, storage.asInstanceOf[Ptr[socket.sockaddr]], length) == 0
   }
 
-  /** The address the socket `fd` is bound to, or with `peer` its peer's, as the system has it (`getsockname`,
-    * `getpeername`): an IPv4 peer of a dual-stack socket as IPv4, as `decode` gives it.
+  /** Queries the local (`getsockname`) or remote (`getpeername`, when `peer` is `true`) address of `fd`, unwrapping
+    * IPv4-mapped IPv6 addresses via `decode`.
     */
   def addressOf(fd: Int, peer: Boolean): IpSocketAddress | UnixAddress = {
     val storage = stackalloc[socket.sockaddr_storage]()
@@ -413,8 +405,8 @@ object PosixSockets {
     decode(address, !length)
   }
 
-  /** Decodes a socket address filled in by the kernel. An unnamed Unix socket has the empty path: macOS gives it an
-    * address with no path, and Linux gives a packet from one no address at all, of no length, which no IP socket's is.
+  /** Decodes a kernel-populated `sockaddr`. Unnamed Unix sockets map to `UnixAddress("")` (handling both macOS's empty
+    * `sun_path` and Linux's zero-length `socklen_t`).
     */
   def decode(addr: Ptr[socket.sockaddr], length: socket.socklen_t): IpSocketAddress | UnixAddress = {
     val family = if length.toInt == 0 then socket.AF_UNIX else addr.sa_family.toInt

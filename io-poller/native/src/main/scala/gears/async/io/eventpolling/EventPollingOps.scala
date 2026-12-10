@@ -84,8 +84,8 @@ sealed trait EventPollingByteStreams extends ByteStreams { self: EventPollingInt
       case _ => throw new IllegalArgumentException("A pooled read takes a pool of this backend's (Backend.pool)")
 }
 
-/** Socket options: every one that applies to a kind of socket, IP or Unix, changed at any time but `ReusePort`, which
-  * is set before the socket binds.
+/** Socket option operations for native POSIX sockets; all applicable IP and Unix options are supported and can be
+  * changed at any time except `ReusePort`, which must be set before binding.
   */
 sealed trait EventPollingSocketOptions extends SocketOptionOps { self: EventPollingInterface & EventPollingHandles =>
   override def supports(option: SocketOption[?], kind: SocketOption.Kind): Boolean = option.appliesTo(kind)
@@ -105,7 +105,9 @@ sealed trait EventPollingSocketOptions extends SocketOptionOps { self: EventPoll
     }
   }
 
-  /** Runs `body` on `handle`, an open socket that `option` applies to; else an `IllegalArgumentException`. */
+  /** Validates that `handle` is a socket supporting `option`, then runs `body`; otherwise throws
+    * `IllegalArgumentException`.
+    */
   private def onSocket[A](handle: EventPollingHandle, option: SocketOption[?])(body: EventPollingSocket => A): A =
     handle match
       case socket: EventPollingSocket =>

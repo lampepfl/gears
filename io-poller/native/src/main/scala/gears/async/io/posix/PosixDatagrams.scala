@@ -8,11 +8,11 @@ import scala.scalanative.posix.sys.socket
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
-/** One packet received or sent on a non-blocking datagram socket, as the interface's ops have it. */
+/** Non-blocking datagram receive and send helpers over POSIX sockets. */
 object PosixDatagrams {
 
-  /** Takes one packet, if there is one, into `buf`, cleared first and left flipped for reading, what does not fit
-    * dropped; its sender is written into `from`, if given. Whether there was one.
+  /** Attempts to receive one packet into `buf` (clearing first, flipping afterward, discarding excess bytes) and writes
+    * the sender into `from` if non-null. Returns `true` if a packet was received.
     */
   def receive[A <: AnyRef](fd: Int, buf: ByteBuffer, from: Slot[A] | Null): Boolean = {
     buf.clear()
@@ -46,9 +46,9 @@ object PosixDatagrams {
     }
   }
 
-  /** Sends what remains of `bufs`, in order, as one packet, to `to`, or to the socket's peer if it is null, consuming
-    * them: whether it was sent, or the socket had no room. An IPv6 socket, which is dual stack, reaches an IPv4 address
-    * by its IPv4-mapped one.
+  /** Attempts to send the remaining bytes of `bufs` in order as one packet to `to` (or to the connected peer if `to` is
+    * `null`), consuming them. Returns `true` if sent, or `false` if the socket had no space. Dual-stack IPv6 sockets
+    * convert IPv4 destinations to IPv4-mapped IPv6 addresses.
     */
   def send(fd: Int, ipv6: Boolean, bufs: Array[ByteBuffer], to: SocketAddress | Null): Boolean = to match {
     case null                => sendTo(fd, bufs, null, 0.toUInt)
@@ -58,8 +58,8 @@ object PosixDatagrams {
       PosixSockets.withIpSocketAddr(target)(sendTo(fd, bufs, _, _))
   }
 
-  /** One buffer goes with `sendto`, and so does an empty packet, which `sendmsg` with nothing to gather refuses; more
-    * are gathered by one `sendmsg`.
+  /** Uses `sendto` for single-buffer or empty packets (which `sendmsg` with zero iovecs rejects), and `sendmsg` to
+    * gather multiple non-empty buffers.
     */
   private def sendTo(
       fd: Int,

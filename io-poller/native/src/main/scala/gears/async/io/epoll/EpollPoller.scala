@@ -7,13 +7,11 @@ import gears.async.io.shareable.ReadinessOp
 import java.io.IOException
 import scala.scalanative.unsafe.Zone
 
-/** The event poller of Linux: an epoll instance, with one registration for each descriptor it watches, edge-triggered,
-  * for whichever of reading and writing it is listened for.
+/** Linux `EventPoller` backed by an `epoll` instance using edge-triggered registrations per file descriptor.
   *
-  * Where a kqueue has a filter for each direction, epoll has one registration for a descriptor, with the directions as
-  * bits of it, added, changed or taken off as a direction comes or goes. An event says that a descriptor is ready and
-  * not for how much, so a handle's waiter is told nothing of how much there is (`ReadinessOp.Unknown`), and finds its
-  * handle drained only by trying.
+  * Unlike kqueue (which maintains separate per-direction filters), epoll stores one registration per descriptor with
+  * read/write interest bits added, modified, or deleted as directions change. Epoll does not report available byte
+  * counts, so readiness reports pass `ReadinessOp.Unknown` and operations detect drainage by attempting I/O.
   */
 trait EpollPoller(maxEvents: Int) extends EventPoller {
 
@@ -21,7 +19,7 @@ trait EpollPoller(maxEvents: Int) extends EventPoller {
 
   private val ep = EpollLoop.open()
 
-  /** What a wake-up makes readable: an eventfd, registered once, not edge-triggered, and drained as it is reported. */
+  /** Level-triggered `eventfd` used to wake a blocked `epoll_wait`, drained whenever reported. */
   private val wakeFd =
     try
       val fd = EpollLoop.openEventFd()
@@ -40,9 +38,9 @@ trait EpollPoller(maxEvents: Int) extends EventPoller {
   private val zone = Zone.open()
   private val events = EpollLoop.allocateQueue(maxEvents)(using zone)
 
-  /** The registration added with the first direction, changed for another, which reports the descriptor anew if it is
-    * ready, and taken off with the last. One already gone because its descriptor closed is no failure of changing it or
-    * taking it off.
+  /** Updates the epoll registration for `fd`: adds on the first direction, modifies when adding/removing a direction
+    * (re-reporting if ready), and deletes when no directions remain. Ignores errors when `certain` is `false` (e.g., if
+    * closing `fd` already removed it).
     */
   protected final def watch(fd: Int, before: Int, after: Int, certain: Boolean): Unit = {
     val read = (after & EventPoller.Read) != 0
@@ -69,8 +67,8 @@ trait EpollPoller(maxEvents: Int) extends EventPoller {
 
   protected final def waitFor(timeout: Long): Int = pollEpoll(timeout)
 
-  /** One poll into `events`: without waiting if `timeout` is 0, for at most `timeout` nanoseconds if it is positive,
-    * and until there is something if it is negative. The number of events.
+  /** Polls into `events`: non-blocking if `timeout == 0`, waiting up to `timeout` nanoseconds if positive, or blocking
+    * indefinitely if negative. Returns the number of events retrieved.
     */
   protected def pollEpoll(timeout: Long): Int =
     if timeout == 0 then EpollLoop.pollNow(ep, events, maxEvents)

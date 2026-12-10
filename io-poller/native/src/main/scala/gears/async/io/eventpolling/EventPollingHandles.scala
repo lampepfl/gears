@@ -20,14 +20,14 @@ import scala.scalanative.meta.LinktimeInfo
 
 sealed trait EventPollingHandle extends PosixKernelHandle, BaseHandle
 
-/** A handle whose ops wait for a worker's kqueue to report it ready: every kind but a file. */
+/** Native handle monitored by a worker's `EventPoller` (every handle type except regular files). */
 sealed trait EventPollingWaitable extends EventPollingHandle, AbstractReadinessHandle:
   type Source = EventPoller
 
 sealed trait EventPollingReadable extends EventPollingHandle, BaseReadableHandle
 sealed trait EventPollingWritable extends EventPollingHandle, BaseWritableHandle
 
-/** A stream that is waited for: a pipe's end, a FIFO's or a connection, not a file. */
+/** Pollable stream handle (a pipe end, FIFO end, or socket connection, not a regular file). */
 private[eventpolling] type EventPollingWaitingReadable = EventPollingReadable & EventPollingWaitable
 private[eventpolling] type EventPollingWaitingWritable = EventPollingWritable & EventPollingWaitable
 
@@ -40,8 +40,8 @@ final class PipeWrite(fd: Int, owner: HandleOwner)
       EventPollingWritable,
       EventPollingWaitable
 
-/** A regular file: read and written at offsets, and as a stream at the position it carries. Its ops are done off the
-  * workers, never waited for here: the system reports a file ready whatever it would do.
+/** Regular file handle supporting positional and stream-positioned I/O. File operations run off worker threads (never
+  * via the event poller, since OS pollers always report regular files as ready even when disk I/O would block).
   */
 final class EventPollingFile(fd: Int, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
@@ -49,10 +49,10 @@ final class EventPollingFile(fd: Int, owner: HandleOwner)
       EventPollingWritable,
       FilePosition
 
-/** A socket: what its options and addresses are asked of. */
+/** Native socket handle exposing POSIX socket options and addresses. */
 sealed trait EventPollingSocket extends EventPollingHandle, PosixSocket
 
-/** A connected stream socket, IP or Unix: one read and one write at a time, as any stream. */
+/** Connected IP or Unix stream socket allowing one concurrent read and write. */
 final class EventPollingConnection(fd: Int, val kind: SocketOption.Kind, val ipv6: Boolean, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
       EventPollingReadable,
@@ -60,8 +60,8 @@ final class EventPollingConnection(fd: Int, val kind: SocketOption.Kind, val ipv
       EventPollingSocket,
       EventPollingWaitable
 
-/** A listening stream socket, IP or Unix, whose accepts take turns. A Unix one removes the socket file it bound as it
-  * closes.
+/** Listening IP or Unix stream socket whose concurrent accepts queue in order. Unix listeners unlink their bound socket
+  * file on close.
   */
 final class EventPollingListener(
     fd: Int,
@@ -77,8 +77,8 @@ final class EventPollingListener(
   override protected def queuesWaiters(read: Boolean): Boolean = true
   override protected def beforeDescriptorCloses(): Unit = if bound != null then bound.remove()
 
-/** A datagram socket, whose receives take turns, as do its sends. A Unix one removes the socket file it bound as it
-  * closes.
+/** IP or Unix datagram socket whose concurrent receives and sends each queue in order. Unix datagram sockets unlink
+  * their bound socket file on close.
   */
 sealed abstract class EventPollingDatagramSocket(
     fd: Int,
@@ -104,7 +104,7 @@ final class EventPollingUnixBoundDatagram(fd: Int, bound: UnixBinding | Null, ow
 final class EventPollingUnixConnectedDatagram(fd: Int, bound: UnixBinding | Null, owner: HandleOwner)
     extends EventPollingDatagramSocket(fd, SocketOption.Kind.UnixConnectedDatagram, false, bound, owner)
 
-/** Opens this backend's sockets: the POSIX calls, with the handles made here. */
+/** `PosixSocketOpener` implementation creating `EventPollingHandles` instances. */
 object EventPollingSockets extends PosixSocketOpener:
   type Connection = EventPollingConnection
   type Listener = EventPollingListener
@@ -121,21 +121,19 @@ object EventPollingSockets extends PosixSocketOpener:
       owner: HandleOwner
   ): EventPollingListener = new EventPollingListener(fd, kind, ipv6, accepting, bound, owner)
 
-/** A FIFO's read end, read as a pipe's is. On macOS a FIFO whose writer closes is reported to neither kqueue nor
-  * `poll`, so a read waiting for it would never see the end of the stream: the descriptor is watched with `select` as
-  * well (`FifoWatcher`), which does report it, and tells the handle's listener. On other systems the event queue
-  * reports it, and nothing is watched.
+/** Read end of a FIFO (stream-readable like a pipe). On macOS, neither `kqueue` nor `poll` reports EOF when a FIFO's
+  * writer closes, so waiting reads also watch the descriptor with `select` via `FifoWatcher` and notify the handle's
+  * listener. On other OSes the native event queue reports EOF directly.
   *
-  * It is watched only once a read has waited `WatchAfterNanos`, not as each begins to wait: a watch costs a system call
-  * and two turns of the watcher's thread, which a read answered in less never needed, as the bytes are the kqueue's to
-  * report. The end of a FIFO is so seen at most that much later than it came.
+  * To avoid `FifoWatcher` overhead on fast reads (data readiness is still delivered by kqueue), the `select` watch is
+  * armed only after a read has waited for `WatchAfterNanos`, bounding EOF detection latency by that delay.
   */
 final class FifoRead(fd: Int, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
       EventPollingReadable,
       EventPollingWaitable:
 
-  /** Whether the listener has been asked to look, in a while, at whether a read still waits. */
+  /** Whether a delayed `WatchAfterNanos` check has been scheduled on the listener. */
   private val lookPending = new java.util.concurrent.atomic.AtomicBoolean(false)
 
   // On macOS alone, decided as the program is linked: elsewhere the watcher, and the `select` it calls, are not in it.
@@ -143,7 +141,7 @@ final class FifoRead(fd: Int, owner: HandleOwner)
     if LinktimeInfo.isMac then
       if read && lookPending.compareAndSet(false, true) then listener.runAfter(FifoRead.WatchAfterNanos, () => look())
 
-  /** A read that waits now, whether or not it is the one that asked, has the descriptor watched. */
+  /** If a read is still waiting when the delayed check fires, registers this FIFO with `FifoWatcher` (macOS only). */
   private def look(): Unit =
     if LinktimeInfo.isMac then
       lookPending.set(false)
@@ -157,7 +155,7 @@ final class FifoRead(fd: Int, owner: HandleOwner)
           try FifoWatcher.watch(fd, this, () => tell())
           finally releaseWork()
 
-  /** From the watcher's thread: whoever listens for the handle now reports it. */
+  /** Called from `FifoWatcher`'s thread to report read readiness to the handle's current listener. */
   private def tell(): Unit =
     val listening = readiness(true).currentListener
     if listening != null then listening.reportLater(this, read = true)
@@ -167,10 +165,10 @@ final class FifoRead(fd: Int, owner: HandleOwner)
 
 object FifoRead:
 
-  /** How long a read waits before its descriptor is watched with `select`. */
+  /** Delay before arming the macOS `FifoWatcher` `select` fallback for a waiting FIFO read. */
   inline val WatchAfterNanos = 1_000_000L
 
-/** A FIFO's write end, written as a pipe's is. */
+/** Write end of a FIFO (stream-writable like a pipe). */
 final class FifoWrite(fd: Int, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
       EventPollingWritable,
