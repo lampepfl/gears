@@ -5,15 +5,15 @@ import java.io.File
 import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
 
-/** Builds and runs the IP socket scenarios over the gears backends and the other stacks beside them (see
-  * `../README.md`), and writes the figures as Markdown. Run from the root of the repository:
+/** Builds and runs the IP socket benchmarks across Gears backends and comparison stacks (see `../README.md`), writing
+  * results as a Markdown table. Run from the repository root:
   *
   * {{{
   * scala-cli run io-bench/stacks/run -- --out io-bench/results/<name>.md
   * }}}
   *
-  * Each stack at each number of threads is one process, which runs the scenarios `--repeat` times over: the first
-  * `--warmups` are dropped, for the stacks that compile as they run, and the median of the rest is the figure.
+  * Each `(stack, workers)` configuration runs in its own process for `--repeat` iterations, dropping `--warmups`
+  * iterations and reporting the median of the remainder.
   */
 object Stacks {
 
@@ -55,14 +55,14 @@ object Stacks {
 
   // ---- processes
 
-  /** The longest any one process is waited for. */
+  /** Per-process timeout in minutes. */
   private inline val RunMinutes = 30L
 
-  /** Runs `command` in `dir`, and gives its exit code and its output, standard error with it. */
+  /** Runs `command` in `dir` with `env`, returning `(exitCode, combinedStdoutStderr)`. */
   private def exec(dir: File, env: Map[String, String], command: String*): (Int, String) =
     execWithin(RunMinutes, dir, env, command*)
 
-  /** Stops sbt's server for `root`. A server that is in a bad way keeps the command waiting, so it is given a minute. */
+  /** Shuts down any running sbt server in `root` with a 1-minute timeout. */
   private def stopSbt(root: File): Unit = execWithin(1L, root, Map.empty, "sbt", "-batch", "shutdown"): Unit
 
   private def execWithin(minutes: Long, dir: File, env: Map[String, String], command: String*): (Int, String) = {
@@ -94,8 +94,8 @@ object Stacks {
 
   // ---- the stacks
 
-  /** One stack: what its columns are called, how it is built, and the command that runs it on `workers` threads, to
-    * which the bench's arguments are added. One with a single thread is run once, whatever `--workers` says.
+  /** Benchmark stack definition: display `name`, build step, and launch command for a given `workers` count
+    * (single-threaded stacks run once regardless of `--workers`).
     */
   final case class Stack(
       name: String,
@@ -109,19 +109,18 @@ object Stacks {
       version: () => String
   )
 
-  /** For sbt, which is run as a JVM of its own (`--server`): as the thin client of a server already running, an IDE's
-    * say, it would build with that server's environment. It is told of Scala Native what this program was: its nightly
-    * if `SCALA_NATIVE_NIGHTLY=1`, and otherwise the release.
+  /** Environment passed to standalone `sbt --server` invocations (avoiding reusing an IDE's sbt server environment):
+    * forwards `SCALA_NATIVE_NIGHTLY=1` when set.
     */
   private val nightly = sys.env.get("SCALA_NATIVE_NIGHTLY").filter(_ == "1").map("SCALA_NATIVE_NIGHTLY" -> _).toMap
 
-  /** The Scala Native the bench is linked with, as the build resolves it. */
+  /** Resolves the Scala Native version used by `ioCapBenchNative`. */
   private def nativeVersion(root: File): String = {
     val listed = checked(root, nightly, "sbt", "--server", "-batch", "-no-colors", "show ioCapBenchNative/libraryDependencies")
     """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
   }
 
-  /** The release binary sbt linked for the bench. */
+  /** Locates the linked Scala Native release binary for `ioCapBenchNative`. */
   private def nativeBinary(root: File): File = {
     val out = root.toPath.resolve("target/out")
     Files
@@ -135,7 +134,7 @@ object Stacks {
       .getOrElse(throw new RuntimeException(s"no bench binary under $out"))
   }
 
-  /** The versions a scala-cli project asks for, as its `using dep` lines have them. */
+  /** Extracts dependency versions from `using dep` directives in a scala-cli project directory. */
   private def deps(dir: File): String =
     Option(dir.listFiles()).toSeq.flatten
       .filter(_.getName().endsWith(".scala"))
@@ -334,7 +333,7 @@ object Stacks {
 
   // ---- running
 
-  /** The gears backends on the JVM, which sbt runs, forked with the flags the bench needs. */
+  /** JVM Gears backends executed via forked `sbt run` with required JVM flags. */
   private val viaSbtRun = Set("nio-pool", "nio-threads")
 
   private val line = """bench:\s+(\S+)\s+\d+ ops\s+[\d.]+ s\s+([\d.]+) us/op""".r
@@ -349,7 +348,7 @@ object Stacks {
     else (sorted(sorted.length / 2 - 1) + sorted(sorted.length / 2)) / 2
   }
 
-  /** One process that repeats the scenarios: the median of each one's figures after the warm-up. */
+  /** Runs `stack` with `workers` across `options.repeat` iterations and returns per-scenario medians after warm-up. */
   private def run(stack: Stack, workers: Int, options: Options): Map[String, Double] = {
     val args = stack.extraArgs ++ Seq(
       "--workers",

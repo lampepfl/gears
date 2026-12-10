@@ -8,10 +8,9 @@ import gears.async.io.eventpolling.EventPollingBackend
 
 import scala.scalanative.runtime.Continuations
 
-/** What a suspension costs on Scala Native, layer by layer, on one thread: the runtime's own continuations at several
-  * depths of stack, then a future's `await` on a source another future completes, then an op that waits (a timer of no
-  * time), and ops that are done as they are tried (`enter`). Run by `BenchMain` given `suspend` as its first argument;
-  * `--rounds` is how many of each.
+/** Microbenchmarks measuring single-threaded suspension overhead on Scala Native layer by layer: raw runtime
+  * continuations at various stack depths, `Future`/`Async.await` ping-pong, waiting zero-delay timers, and
+  * fast-path non-suspending operations. Invoked via `BenchMain suspend [--rounds N]`.
   */
 object SuspendBench {
 
@@ -23,7 +22,7 @@ object SuspendBench {
   private var pending: (Unit => Unit) | Null = null
   private var sink = 0L
 
-  /** `depth` frames, none of them a tail call, each with a few words of its own, and then the loop that suspends. */
+  /** Recurses `depth` non-tail frames (each holding local state) before running `rounds` continuation suspensions. */
   @noinline private def frames(depth: Int, rounds: Int)(using Continuations.BoundaryLabel[Unit]): Long =
     if depth == 0 then
       var i = 0
@@ -50,7 +49,7 @@ object SuspendBench {
 
   // ---- a future's await
 
-  /** A source one listener waits on at a time, which `fire` completes. */
+  /** Minimal single-waiter `Async.Source[Unit]` completed via `fire`. */
   private final class Cell extends Async.Source[Unit] {
     private var waiting: Listener[Unit] | Null = null
     private var fired = false // a `fire` that found nobody waiting, kept for whoever comes
@@ -69,7 +68,7 @@ object SuspendBench {
         k.nn.completeNow((), this): Unit
   }
 
-  /** Two futures of one worker, each waking the other and then waiting to be woken: an await and a resume a round. */
+  /** Runs `rounds` ping-pong handoffs between two futures on a single worker (one await and one resume per round). */
   private def awaits(rounds: Int)(using Async.Spawn): Unit = {
     val ping = new Cell
     val pong = new Cell

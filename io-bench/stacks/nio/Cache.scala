@@ -1,21 +1,21 @@
-/** The session cache of `tcp-realistic` and its client, and the protocol they speak: the same source as
-  * `CapBench`'s (`io-bench/shared`), copied, so that the work this stack does is the work the gears backends do.
+/** Session cache, client workload, and RESP protocol implementation copied from `CapBench` (`io-bench/shared`) so each
+  * comparison stack performs identical application work.
   */
 object Cache {
-  /** RESP, the protocol of Redis: values written into arrays of bytes, and found in them. */
+  /** Minimal Redis RESP protocol encoder/decoder over byte arrays. */
   object Resp {
     private val Latin1 = java.nio.charset.StandardCharsets.ISO_8859_1
 
     def bytes(text: String): Array[Byte] = text.getBytes(Latin1)
     def text(from: Array[Byte], at: Int, length: Int): String = new String(from, at, length, Latin1)
 
-    /** Writes `text` at `at`: where it ends. */
+    /** Copies `text` into `into` starting at `at` and returns the ending offset. */
     def put(into: Array[Byte], at: Int, text: Array[Byte]): Int = {
       System.arraycopy(text, 0, into, at, text.length)
       at + text.length
     }
 
-    /** Writes `number` in decimal and the end of a line. */
+    /** Writes `number` in decimal followed by `\r\n` and returns the ending offset. */
     def putLine(into: Array[Byte], at: Int, number: Int): Int = {
       var end = put(into, at, bytes(Integer.toString(number)))
       into(end) = '\r'
@@ -23,7 +23,7 @@ object Cache {
       end + 2
     }
 
-    /** Writes a bulk string: `$`, its length, a line's end, its bytes, a line's end. */
+    /** Writes a RESP bulk string (`$<len>\r\n<bytes>\r\n`) and returns the ending offset. */
     def putBulk(into: Array[Byte], at: Int, from: Array[Byte], start: Int, length: Int): Int = {
       into(at) = '$'
       val body = putLine(into, at + 1, length)
@@ -33,7 +33,7 @@ object Cache {
       body + length + 2
     }
 
-    /** Where the line that begins at `at` ends, past its `\r\n`; -1 if it has not all come. */
+    /** Returns the offset immediately past `\r\n` for the line starting at `at`, or `-1` if incomplete. */
     def lineEnd(in: Array[Byte], at: Int, until: Int): Int = {
       var i = at
       while i + 1 < until do {
@@ -43,7 +43,7 @@ object Cache {
       -1
     }
 
-    /** The decimal number from `at` to the end of its line. */
+    /** Parses a decimal integer from `at` up to `\r`. */
     def number(in: Array[Byte], at: Int): Int = {
       var i = at
       val negative = in(i) == '-'
@@ -56,7 +56,7 @@ object Cache {
       if negative then -value else value
     }
 
-    /** Where the value that begins at `at` ends; -1 if it has not all come. */
+    /** Returns the ending offset of the complete RESP value starting at `at`, or `-1` if incomplete. */
     def end(in: Array[Byte], at: Int, until: Int): Int = {
       val line = lineEnd(in, at, until)
       if line < 0 then -1
@@ -78,7 +78,7 @@ object Cache {
     }
   }
 
-  /** The cache: what it keeps for one connection, and how it answers `SET`, `GET` and `INCR`. */
+  /** In-memory session cache serving `SET`, `GET`, and `INCR` RESP commands. */
   final class CacheServer(
       values: java.util.Map[String, Array[Byte]] = new java.util.HashMap[String, Array[Byte]]()
   ) {
@@ -86,8 +86,8 @@ object Cache {
     private val Nothing = Resp.bytes("$-1\r\n")
     private val Unknown = Resp.bytes("-ERR unknown command\r\n")
 
-    /** Answers the command that begins at `from` in `request`, an array of bulk strings, into `response` at `at`:
-      * where the answer ends.
+    /** Handles one RESP bulk-string command starting at `from` in `request`, writing the reply into `response` at `at`
+      * and returning the ending offset.
       */
     def handle(request: Array[Byte], from: Int, response: Array[Byte], at: Int): Int = {
       // *<n>\r\n $<l>\r\n <name>\r\n $<l>\r\n <key>\r\n [ $<l>\r\n <value>\r\n ]
@@ -121,8 +121,8 @@ object Cache {
     }
   }
 
-  /** A client of the cache, for the user `id`: it keeps the user's sessions there, reads them back, and counts the
-    * user's requests. What it asks follows from the request's number, and it knows what each answer must be.
+  /** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected
+    * responses.
     */
   final class CacheClient(id: Int) {
     private val kept = new java.util.HashMap[String, Array[Byte]]()
@@ -134,7 +134,7 @@ object Cache {
     private val Ok = Resp.bytes("+OK\r\n")
     private val Nothing = Resp.bytes("$-1\r\n")
 
-    /** A session as a program would keep one: a document of JSON, some 500 bytes of it. */
+    /** Builds a ~500-byte JSON session payload for sequence `i`. */
     private def session(i: Int): Array[Byte] = {
       val text = new java.lang.StringBuilder(640)
       text.append("{\"user\":").append(id).append(",\"seq\":").append(i)
@@ -153,12 +153,10 @@ object Cache {
       Resp.bytes(text.toString)
     }
 
-    /** What the answer to the last request written must be. */
+    /** Expected RESP response for the most recently generated request. */
     def answer: Array[Byte] = expected.nn
 
-    /** Writes request `i` into `request` at `at`: where it ends. One in five keeps a session, one in five counts a
-      * request, and the rest read a session back.
-      */
+    /** Encodes request `i` into `request` at `at` and returns the ending offset (20% `SET`, 20% `INCR`, 60% `GET`). */
     def request(i: Int, request: Array[Byte], at: Int): Int =
       if i % 5 == 3 then {
         hits += 1
@@ -186,7 +184,7 @@ object Cache {
         }
       }
 
-    /** Fails unless the bytes of `response` from `from` to `until` are `right`, the answer to request `i`. */
+    /** Verifies that `response[from..until)` matches the expected bytes `right` for request `i`, throwing otherwise. */
     def check(i: Int, right: Array[Byte], response: Array[Byte], from: Int, until: Int): Unit = {
       var same = right.length == until - from
       var at = 0

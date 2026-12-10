@@ -6,8 +6,8 @@
 
 import ox.*
 
-/** The scenarios on Ox: the blocking code of `../loom`, each side of a connection a fork of a supervised scope, which
-  * ends when every fork has and fails with the first that fails.
+/** Benchmark entry point running `BlockingScenarios` via Ox supervised `fork`s (joining all forks and propagating the
+  * first failure).
   */
 object OxBench {
   private object Forks extends BlockingScenarios.Tasks {

@@ -18,10 +18,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import Cache.*
 
-/** The IP socket scenarios of `CapBench` over Netty's NIO transport: see `../README.md`.
+/** IP socket benchmark scenarios from `CapBench` implemented over Netty's NIO transport (see `../README.md`).
   *
-  * One event loop group runs everything, servers and clients. The main thread only sets a scenario up, begins it and
-  * waits for it on a latch.
+  * A single `EventLoopGroup` drives all servers and clients; the main thread sets up each scenario, triggers it, and
+  * waits on a `CountDownLatch`.
   */
 object NettyBench {
   private inline val MessageSize = 64
@@ -32,7 +32,7 @@ object NettyBench {
     Runtime.getRuntime().halt(1)
   }
 
-  /** Fired through a client's pipeline to begin its work. */
+  /** User event fired into a client pipeline to start sending. */
   private object Start
 
   private abstract class Handler extends ChannelInboundHandlerAdapter {
@@ -45,7 +45,9 @@ object NettyBench {
 
   // ---- TCP ping-pong: a frame decoder ahead of each of these makes whole messages of what is read
 
-  /** Writes each whole message back. `accepted` is told of the connection once it is active. */
+  /** Server echo handler that echoes each complete message back and registers the channel in `accepted` on
+    * activation.
+    */
   private final class Echo(accepted: LinkedBlockingQueue[Channel]) extends Handler {
     override def channelActive(ctx: ChannelHandlerContext): Unit = {
       accepted.add(ctx.channel())
@@ -57,7 +59,7 @@ object NettyBench {
     override def channelReadComplete(ctx: ChannelHandlerContext): Unit = { val _ = ctx.flush() }
   }
 
-  /** Writes a message, and the next when a whole one has come back, `rounds` times over. */
+  /** Client echo handler running `rounds` sequential request-response round trips. */
   private final class Ask(rounds: Int, done: CountDownLatch) extends Handler {
     private var message: ByteBuf = null
     private var left = rounds
@@ -81,7 +83,7 @@ object NettyBench {
 
   // ---- TCP stream
 
-  /** Writes `chunks` chunks, each when the write before it has completed, and shuts down the output. */
+  /** Streaming writer sending `chunks` blocks sequentially and half-closing output afterward. */
   private final class StreamOut(chunks: Int, done: CountDownLatch) extends Handler {
     private var chunk: ByteBuf = null
     private var left = chunks
@@ -101,7 +103,7 @@ object NettyBench {
         val _ = channel.writeAndFlush(chunk.retainedDuplicate()).addListener(written)
   }
 
-  /** Drops what it reads, until the end of the stream. */
+  /** Streaming reader discarding incoming bytes until EOF. */
   private final class StreamIn(accepted: LinkedBlockingQueue[Channel], done: CountDownLatch) extends Handler {
     override def channelActive(ctx: ChannelHandlerContext): Unit = {
       accepted.add(ctx.channel())
@@ -165,18 +167,17 @@ object NettyBench {
 
   // ---- the session cache: see `Cache.scala`, whose work is done on arrays
 
-  /** Gathers what is read into an array and, when the reads of one turn of the loop are done, finds the whole RESP
-    * values there: `value` for each, then `after`. The beginning of a value the rest of which has yet to come is kept
-    * for the next turn.
+  /** Base handler accumulating read bytes and parsing complete RESP values on `channelReadComplete`, invoking `value`
+    * for each complete value and `after` once all are processed, while retaining trailing partial bytes.
     */
   private abstract class Values extends Handler {
     private var bytes = new Array[Byte](LargestBatch)
     private var have = 0
 
-    /** The whole value of `in` from `from` to `end`. */
+    /** Handles one complete RESP value spanning `in[from..end)`. */
     protected def value(ctx: ChannelHandlerContext, in: Array[Byte], from: Int, end: Int): Unit
 
-    /** Every whole value that has come has been given to `value`. */
+    /** Called after all complete RESP values from the current read batch have been processed. */
     protected def after(ctx: ChannelHandlerContext): Unit
 
     override def channelRead(ctx: ChannelHandlerContext, message: AnyRef): Unit = {
@@ -204,12 +205,12 @@ object NettyBench {
     }
   }
 
-  /** `length` bytes of `from`, in a buffer of the channel's allocator, for a write. */
+  /** Allocates a `ByteBuf` from `ctx.alloc()` and copies the first `length` bytes of `from` into it. */
   private def copied(ctx: ChannelHandlerContext, from: Array[Byte], length: Int): ByteBuf =
     ctx.alloc().buffer(length).writeBytes(from, 0, length)
 
-  /** The cache for one connection. `together`, every command that came together is answered in one buffer and one
-    * write; otherwise each is answered in a write of its own. Either way there is one flush.
+  /** Per-connection cache handler. When `together` is `true`, batches all replies from a read into one `ByteBuf`;
+    * otherwise writes each reply separately before a single flush.
     */
   private final class CacheServing(accepted: LinkedBlockingQueue[Channel], together: Boolean) extends Values {
     private val cache = new CacheServer
@@ -237,7 +238,7 @@ object NettyBench {
         val _ = ctx.flush()
   }
 
-  /** Answers that are the same bytes every time: written as duplicates, which share them. */
+  /** Allocates a shared direct `ByteBuf` for constant replies (written via `.retainedDuplicate()`). */
   private def constant(text: String): ByteBuf = {
     val bytes = Resp.bytes(text)
     Unpooled.unreleasableBuffer(Unpooled.directBuffer(bytes.length).writeBytes(bytes))
@@ -247,10 +248,8 @@ object NettyBench {
   private val LineEnd = constant("\r\n")
   private val Unknown = constant("-ERR unknown command\r\n")
 
-  /** The cache as `tcp-realistic-gather` keeps it: a value is a direct buffer of its own, and an answer is written as
-    * its parts, a line for its length, the value's own buffer (a duplicate, sharing its bytes) and a line's end. The
-    * parts of every answer that came together are flushed together, and the channel writes them with one gathering
-    * write.
+  /** Cache handler for `tcp-realistic-gather`: stores values in direct `ByteBuf`s and writes each response as header,
+    * shared value duplicate, and CRLF slices, flushing all parts together in one gathering write.
     */
   private final class GatheringCacheServing(accepted: LinkedBlockingQueue[Channel]) extends Values {
     private val values = new java.util.HashMap[String, ByteBuf]()
@@ -268,7 +267,7 @@ object NettyBench {
       values.clear()
     }
 
-    /** `sign`, `number` in decimal and a line's end. */
+    /** Allocates a `ByteBuf` containing `<sign><number>\r\n`. */
     private def line(ctx: ChannelHandlerContext, sign: Char, number: Int): ByteBuf = {
       val buffer = ctx.alloc().buffer(16).writeByte(sign)
       ByteBufUtil.writeAscii(buffer, Integer.toString(number))
@@ -316,8 +315,8 @@ object NettyBench {
         val _ = ctx.flush()
   }
 
-  /** The client `id`: sends its requests `batch` at once, in one write, checks their answers as they come, and sends
-    * the next when all of them have, until `rounds` requests are answered.
+  /** Cache client `id`: pipelines `batch` requests per write, validates responses as they arrive, and repeats until
+    * `rounds` requests complete.
     */
   private final class CacheAsk(id: Int, rounds: Int, batch: Int, done: CountDownLatch) extends Values {
     private val user = new CacheClient(id)
@@ -449,7 +448,7 @@ object NettyBench {
     close(pairs.flatMap((asking, answering) => Seq(asking, answering)) :+ listening)
   }
 
-  /** The work of `tcp-realistic` with nothing between the two sides. */
+  /** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
   private def workRealistic(name: String, connections: Int, rounds: Int): Unit =
     timed(name, rounds.toLong * connections) {
       val request = new Array[Byte](LargestValue)
@@ -511,8 +510,8 @@ object NettyBench {
     close(Seq(listening))
   }
 
-  /** The sockets are bound (and connected, with `connect`) within the time, as `CapBench` has it; they are closed
-    * outside it.
+  /** UDP echo benchmark binding (and optionally connecting) sockets inside the timed section and closing them outside,
+    * matching `CapBench`.
     */
   private def udpEcho(name: String, pairs: Int, rounds: Int, connect: Boolean): Unit = {
     val done = new CountDownLatch(pairs)

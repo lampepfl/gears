@@ -69,7 +69,7 @@ fn parse_args() -> Result<Args, String> {
 
 type Task = JoinHandle<io::Result<()>>;
 
-/// Waits for every task, and gives the first failure of any.
+/// Awaits all tasks and returns the first error encountered, if any.
 async fn join(tasks: Vec<Task>) -> io::Result<()> {
     let mut result = Ok(());
     for task in tasks {
@@ -94,7 +94,7 @@ fn report(name: &str, ops: u64, start: Instant) {
 
 // ---- TCP
 
-/// `count` connections through one listener, one after another, each as (client end, server end).
+/// Opens `count` connected `(client, server)` pairs sequentially through one listener.
 async fn connected(count: usize) -> io::Result<(TcpListener, Vec<(TcpStream, TcpStream)>)> {
     let listener = TcpListener::bind(LOOPBACK).await?;
     let address = listener.local_addr()?;
@@ -110,8 +110,8 @@ async fn connected(count: usize) -> io::Result<(TcpListener, Vec<(TcpStream, Tcp
     Ok((listener, pairs))
 }
 
-/// Waits for every task and gives the streams they give back, so that closing them is outside the timing; or the
-/// first failure of any.
+/// Awaits all tasks and collects their returned streams so closing happens outside timing, returning the first error if
+/// any.
 async fn join_streams(tasks: Vec<JoinHandle<io::Result<TcpStream>>>) -> io::Result<Vec<TcpStream>> {
     let mut streams = Vec::with_capacity(tasks.len());
     let mut result: io::Result<()> = Ok(());
@@ -214,7 +214,7 @@ async fn tcp_connect(count: usize) -> io::Result<()> {
 // ---- a session cache that speaks Redis's protocol, and a client of it (see ../README.md)
 
 const LARGEST: usize = 2048;
-/// How many requests go at once in `tcp-realistic-bulk`.
+/// Pipeline batch size for `tcp-realistic-bulk`.
 const BATCH: usize = 16;
 const LARGEST_BATCH: usize = BATCH * LARGEST;
 
@@ -223,12 +223,12 @@ const NOTHING: &[u8] = b"$-1\r\n";
 const UNKNOWN: &[u8] = b"-ERR unknown command\r\n";
 const CRLF: &[u8] = b"\r\n";
 
-/// Where the line that begins at `at` ends, past its `\r\n`; `None` if it has not all come.
+/// Returns the offset immediately past `\r\n` for the line starting at `at`, or `None` if incomplete.
 fn line_end(bytes: &[u8], at: usize) -> Option<usize> {
     bytes[at..].windows(2).position(|pair| pair == CRLF).map(|i| at + i + 2)
 }
 
-/// The decimal number from `at` to the end of its line.
+/// Parses a decimal integer from `at` up to `\r`.
 fn number(bytes: &[u8], at: usize) -> i64 {
     let negative = bytes[at] == b'-';
     let mut value = 0i64;
@@ -238,7 +238,7 @@ fn number(bytes: &[u8], at: usize) -> i64 {
     if negative { -value } else { value }
 }
 
-/// Where the RESP value that begins at `at` ends; `None` if it has not all come.
+/// Returns the ending offset of the complete RESP value starting at `at`, or `None` if incomplete.
 fn resp_end(bytes: &[u8], at: usize) -> Option<usize> {
     let line = line_end(bytes, at)?;
     match bytes[at] {
@@ -261,20 +261,20 @@ fn resp_end(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// Writes a bulk string: `$`, its length, a line's end, its bytes, a line's end.
+/// Appends a RESP bulk string (`$<len>\r\n<bytes>\r\n`) to `into`.
 fn put_bulk(into: &mut Vec<u8>, bytes: &[u8]) {
     put_line(into, b'$', bytes.len() as u64);
     into.extend_from_slice(bytes);
     into.extend_from_slice(CRLF);
 }
 
-/// Writes `mark`, `number` in decimal and the end of a line.
+/// Appends `<mark><number>\r\n` to `into`.
 fn put_line(into: &mut Vec<u8>, mark: u8, number: u64) {
     into.push(mark);
     write!(into, "{number}\r\n").expect("writing to a Vec");
 }
 
-/// A command the cache knows, its key and value still in the request's bytes.
+/// Parsed cache command borrowing key and value slices from the request buffer.
 enum Command<'a> {
     Set(&'a [u8], &'a [u8]),
     Get(&'a [u8]),
@@ -282,7 +282,7 @@ enum Command<'a> {
     Unknown,
 }
 
-/// The command that is the whole of `request`, an array of bulk strings.
+/// Parses a complete RESP bulk-string array command from `request`.
 fn command(request: &[u8]) -> Command<'_> {
     // The bulk string at `at`, and where the next begins. The command is whole, so its lines are.
     let bulk = |at: usize| {
@@ -301,14 +301,14 @@ fn command(request: &[u8]) -> Command<'_> {
     }
 }
 
-/// The cache: what it keeps for one connection, and how it answers `SET`, `GET` and `INCR`.
+/// In-memory session cache serving `SET`, `GET`, and `INCR` RESP commands.
 #[derive(Default)]
 struct CacheServer {
     values: HashMap<Vec<u8>, Vec<u8>>,
 }
 
 impl CacheServer {
-    /// Answers `request`, one whole command, at the end of `response`.
+    /// Handles one complete RESP command in `request`, appending the reply to `response`.
     fn handle(&mut self, request: &[u8], response: &mut Vec<u8>) {
         match command(request) {
             Command::Set(key, value) => {
@@ -332,17 +332,17 @@ impl CacheServer {
     }
 }
 
-/// A part of an answer that `tcp-realistic-gather` writes.
+/// Slice component of a vectored response in `tcp-realistic-gather`.
 enum Part {
     Fixed(&'static [u8]),
-    /// A line made for this answer, in the lines of its batch.
+    /// Range in the batch header buffer (`lines`).
     Line(Range<usize>),
-    /// A value the cache holds, itself.
+    /// Shared cached value buffer written without copying.
     Value(Arc<[u8]>),
 }
 
-/// The cache as `tcp-realistic-gather` keeps it: each value a buffer of its own, and an answer its parts, a line for
-/// the value's length, the value's own buffer and a line's end, to be written together with no copy of the value.
+/// Session cache variant for `tcp-realistic-gather` storing values in `Arc<[u8]>` so responses are written as vectored
+/// slices without copying values.
 #[derive(Default)]
 struct GatheringCache {
     values: HashMap<Vec<u8>, Arc<[u8]>>,
@@ -350,7 +350,7 @@ struct GatheringCache {
 }
 
 impl GatheringCache {
-    /// Answers `request`, one whole command, at the end of `parts`; the lines it makes go at the end of `lines`.
+    /// Handles one complete RESP command in `request`, appending headers to `lines` and response slices to `parts`.
     fn answer(&mut self, request: &[u8], lines: &mut Vec<u8>, parts: &mut Vec<Part>) {
         let mut line = |mark: u8, number: u64| {
             let start = lines.len();
@@ -380,8 +380,7 @@ impl GatheringCache {
     }
 }
 
-/// A client of the cache, for the user `id`: it keeps the user's sessions there, reads them back, and counts the
-/// user's requests. What it asks follows from the request's number, and it knows what each answer must be.
+/// Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected responses.
 struct CacheClient {
     id: usize,
     kept: HashMap<Vec<u8>, Vec<u8>>,
@@ -393,7 +392,7 @@ impl CacheClient {
         CacheClient { id, kept: HashMap::new(), hits: 0 }
     }
 
-    /// A session as a program would keep one: a document of JSON, some 500 bytes of it.
+    /// Builds a ~500-byte JSON session payload for sequence `i`.
     fn session(&self, i: usize) -> Vec<u8> {
         let id = self.id;
         let mut text = Vec::with_capacity(640);
@@ -423,8 +422,7 @@ impl CacheClient {
         text
     }
 
-    /// Writes request `i` at the end of `request`, and what its answer must be into `expected`. One in five keeps a
-    /// session, one in five counts a request, and the rest read a session back.
+    /// Appends request `i` to `request` and writes the expected reply into `expected` (20% `SET`, 20% `INCR`, 60% `GET`).
     fn request(&mut self, i: usize, request: &mut Vec<u8>, expected: &mut Vec<u8>) {
         expected.clear();
         let mut key = Vec::with_capacity(24);
@@ -454,7 +452,7 @@ impl CacheClient {
         }
     }
 
-    /// Fails unless `answer` is `right`, the answer to request `i`.
+    /// Verifies that `answer` matches `right` for request `i`, returning an error otherwise.
     fn check(&self, i: usize, right: &[u8], answer: &[u8]) -> io::Result<()> {
         if right == answer {
             Ok(())
@@ -464,7 +462,7 @@ impl CacheClient {
     }
 }
 
-/// What a connection has delivered, and the RESP values in it, however many reads each comes in.
+/// Read buffer accumulating bytes from a TCP stream and framing complete RESP values.
 struct Inbox {
     bytes: Vec<u8>,
     at: usize,
@@ -476,7 +474,7 @@ impl Inbox {
         Inbox { bytes: vec![0; size], at: 0, until: 0 }
     }
 
-    /// Where in `bytes` the next whole value is, if one has all come: it is taken.
+    /// Returns and consumes the byte range of the next complete RESP value, if available.
     fn next(&mut self) -> Option<Range<usize>> {
         let end = resp_end(&self.bytes[..self.until], self.at)?;
         let value = self.at..end;
@@ -484,7 +482,7 @@ impl Inbox {
         Some(value)
     }
 
-    /// Reads once more from `stream`, after what is left of the values not yet taken.
+    /// Reads more bytes from `stream` into the buffer after any unconsumed partial value.
     async fn more(&mut self, stream: &mut TcpStream) -> io::Result<()> {
         self.bytes.copy_within(self.at..self.until, 0);
         self.until -= self.at;
@@ -502,18 +500,18 @@ impl Inbox {
     }
 }
 
-/// How the server of a realistic scenario answers.
+/// Response-writing strategy for the realistic session-cache scenarios.
 #[derive(Clone, Copy)]
 enum Serving {
-    /// `tcp-realistic`: a write for each command.
+    /// `tcp-realistic`: one write per command.
     Each,
-    /// `tcp-realistic-bulk`: one write for the commands a read brought.
+    /// `tcp-realistic-bulk`: one write for all commands parsed from a read.
     Together,
-    /// `tcp-realistic-gather`: one gathering write for the commands a read brought, the values not copied.
+    /// `tcp-realistic-gather`: one vectored write for all commands parsed from a read without copying values.
     Gathering,
 }
 
-/// Answers `rounds` commands, each in a write of its own.
+/// Serves `rounds` commands on `stream`, writing each reply individually.
 async fn serve_each(mut stream: TcpStream, rounds: usize) -> io::Result<TcpStream> {
     let mut cache = CacheServer::default();
     let mut inbox = Inbox::new(LARGEST);
@@ -533,7 +531,7 @@ async fn serve_each(mut stream: TcpStream, rounds: usize) -> io::Result<TcpStrea
     Ok(stream)
 }
 
-/// Answers `rounds` commands: every whole command a read brought in one write, a part of one kept for the next read.
+/// Serves `rounds` commands on `stream`, replying to all complete commands from each read in one write.
 async fn serve_together(mut stream: TcpStream, rounds: usize) -> io::Result<TcpStream> {
     let mut cache = CacheServer::default();
     let mut inbox = Inbox::new(LARGEST_BATCH);
@@ -553,7 +551,7 @@ async fn serve_together(mut stream: TcpStream, rounds: usize) -> io::Result<TcpS
     Ok(stream)
 }
 
-/// As `serve_together`, the answers written as their parts in a gathering write.
+/// Like `serve_together`, writing replies via vectored `write_vectored` without copying cached values.
 async fn serve_gathering(mut stream: TcpStream, rounds: usize) -> io::Result<TcpStream> {
     let mut cache = GatheringCache::default();
     let mut inbox = Inbox::new(LARGEST_BATCH);
@@ -589,7 +587,7 @@ async fn serve_gathering(mut stream: TcpStream, rounds: usize) -> io::Result<Tcp
     Ok(stream)
 }
 
-/// Sends the `rounds` requests of the user `id`, `batch` in each write, and checks their answers as they come.
+/// Runs cache client `id` for `rounds` requests, pipelining `batch` requests per write and validating replies.
 async fn ask(mut stream: TcpStream, id: usize, rounds: usize, batch: usize) -> io::Result<TcpStream> {
     let mut user = CacheClient::new(id);
     let mut inbox = Inbox::new(batch * LARGEST);
@@ -641,8 +639,7 @@ async fn tcp_realistic(name: &str, connections: usize, rounds: usize, serving: S
     Ok(())
 }
 
-/// The work of `tcp-realistic` with nothing between the two sides: what the scenario costs beside its I/O. In one
-/// task, so that a worker does it as it does the others' work.
+/// Runs the `tcp-realistic` cache workload in memory without I/O inside one task to measure non-I/O baseline overhead.
 async fn work_realistic(connections: usize, rounds: usize) -> io::Result<()> {
     let start = Instant::now();
     let work: Task = tokio::spawn(async move {
@@ -669,8 +666,7 @@ async fn work_realistic(connections: usize, rounds: usize) -> io::Result<()> {
 
 // ---- UDP
 
-/// The two tasks of an echo over unconnected sockets. As in `CapBench`, the sockets are bound within the timing, and
-/// closed within it as each task ends.
+/// Spawns a server/client task pair echoing `rounds` unconnected UDP datagrams (binding and closing inside timing).
 async fn udp_echo(rounds: usize) -> io::Result<[Task; 2]> {
     let server = UdpSocket::bind(LOOPBACK).await?;
     let client = UdpSocket::bind(LOOPBACK).await?;

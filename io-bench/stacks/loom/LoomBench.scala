@@ -2,9 +2,7 @@
 //> using jvm system
 //> using mainClass LoomBench
 
-/** The scenarios on the JDK's virtual threads and nothing else: blocking channels, a virtual thread for each side of a
-  * connection, started and joined by hand.
-  */
+/** Benchmark entry point running `BlockingScenarios` directly on manually started and joined JDK virtual threads. */
 object LoomBench {
   private object VirtualThreads extends BlockingScenarios.Tasks {
     def all(tasks: Seq[() => Unit]): Unit = {

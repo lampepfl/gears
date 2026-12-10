@@ -17,13 +17,13 @@ private object NodeChildProcess extends js.Object {
   def execFileSync(file: String, args: js.Array[String]): js.Any = js.native
 }
 
-/** What the bench asks of the system beside the backend, on Node.js: Node's own calls, the ones that return at once. */
+/** Synchronous host filesystem helpers for benchmarks on Node.js. */
 object BenchFiles {
   def makeDirectory(path: String): Unit = { val _ = NodeFs.mkdirSync(path, js.Dynamic.literal(recursive = true)) }
 
   def remove(path: String): Unit = NodeFs.rmSync(path, js.Dynamic.literal(force = true, recursive = true))
 
-  /** A file of `size` zero bytes. */
+  /** Writes a file of `size` zero bytes at `path`. */
   def writeZeros(path: String, size: Int): Unit = NodeFs.writeFileSync(path, new Uint8Array(size))
 
   def makeFifo(path: String): Unit = { val _ = NodeChildProcess.execFileSync("mkfifo", js.Array(path)) }

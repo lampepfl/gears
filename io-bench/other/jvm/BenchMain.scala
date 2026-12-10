@@ -6,9 +6,8 @@ import gears.async.io.internal.TakePolicy
 import gears.async.io.nio.NioBackend
 import gears.async.io.nio.NioOnCaller
 
-/** The bench over the JVM backends of the branch compared against (`async-io-backends`): `--backend caller`
-  * (`NioOnCaller`, the default) or `--backend reactors` (its `NioBackend`, on `--workers` workers). `Compare` puts this
-  * in place of this branch's `BenchMain` in a worktree of that branch.
+/** JVM `BenchMain` used by `Compare` in a worktree of the baseline branch (`async-io-backends`): supports `--backend
+  * caller` (`NioOnCaller`, default) and `--backend reactors` (`NioBackend` with `--workers`).
   */
 object BenchMain {
   def main(args: Array[String]): Unit = {

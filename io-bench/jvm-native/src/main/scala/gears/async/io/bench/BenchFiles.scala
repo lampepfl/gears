@@ -1,12 +1,12 @@
 package gears.async.io.bench
 
-/** What the bench asks of the system beside the backend, on the JVM and Scala Native: the JDK's. */
+/** Synchronous host filesystem helpers for benchmarks on JVM and Scala Native. */
 object BenchFiles {
   def makeDirectory(path: String): Unit = { val _ = new java.io.File(path).mkdirs() }
 
   def remove(path: String): Unit = { val _ = new java.io.File(path).delete() }
 
-  /** A file of `size` zero bytes. */
+  /** Writes a file of `size` zero bytes at `path`. */
   def writeZeros(path: String, size: Int): Unit = {
     val _ = java.nio.file.Files.write(java.nio.file.Paths.get(path), new Array[Byte](size))
   }

@@ -6,16 +6,15 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
-/** Runs the bench (`io-bench`) over this branch's backends and over another branch's, and writes the comparison as
-  * Markdown: `scala-cli run io-bench/compare -- --help`, from the root of the repository.
+/** Runs `io-bench` against this branch and a comparison branch, outputting a Markdown report (`scala-cli run
+  * io-bench/compare -- --help` from the repository root).
   *
-  * The other branch is checked out in a worktree, given this branch's bench sources with its own `BenchMain`s
-  * (`io-bench/other`), and built there. The JVM's backends run under sbt (`ioCapBenchJVM/run`), each configuration in one
-  * JVM that repeats the scenarios, of which the first repeats, the warm-up, are dropped. kqueue's run as release
-  * binaries, each configuration several times over. A figure is the median of what is kept.
+  * Checks out the other branch in a git worktree with this branch's benchmark sources and `io-bench/other`'s
+  * `BenchMain` entry points. JVM backends run via `ioCapBenchJVM/run` (dropping warm-up iterations); Scala Native
+  * backends run as release binaries across multiple rounds. Reported numbers are medians of the kept runs.
   *
-  * sbt's server is restarted with this program's environment, and shut down at the end: with `SCALA_NATIVE_NIGHTLY=1`
-  * both sides are linked with Scala Native's nightly, and otherwise each with the release its build selects.
+  * Restarts the sbt server with this process's environment and shuts it down afterward: when `SCALA_NATIVE_NIGHTLY=1`,
+  * both sides link against the Scala Native nightly; otherwise each uses its configured release.
   */
 object Compare {
   final case class Options(
@@ -56,10 +55,10 @@ object Compare {
 
   // ---- processes
 
-  /** What sbt is told of Scala Native: its nightly if this program was asked for it, and otherwise the release. */
+  /** Environment override forwarded to sbt (`SCALA_NATIVE_NIGHTLY=1` if set). */
   private val nightly = sys.env.get("SCALA_NATIVE_NIGHTLY").filter(_ == "1").map("SCALA_NATIVE_NIGHTLY" -> _).toMap
 
-  /** Runs `command` in `dir`, and gives its exit code and its output, standard error with it. */
+  /** Runs `command` in `dir` with `env`, returning `(exitCode, combinedStdoutStderr)`. */
   private def exec(dir: File, env: Map[String, String], command: String*): (Int, String) = {
     val builder = new ProcessBuilder(command*).directory(dir).redirectErrorStream(true)
     env.foreach((key, value) => builder.environment().put(key, value))
@@ -76,7 +75,7 @@ object Compare {
     (process.waitFor(), output.get())
   }
 
-  /** The longest any one process is waited for. */
+  /** Per-process timeout in minutes. */
   private inline val RunMinutes = 30L
 
   private def checked(dir: File, env: Map[String, String], command: String*): String = {
@@ -93,10 +92,10 @@ object Compare {
 
   // ---- the two sides
 
-  /** One side of the comparison: where it is built, and what it is called. */
+  /** One branch being benchmarked (`name`, working directory `dir`, and `commit`). */
   final case class Side(name: String, dir: File, commit: String)
 
-  /** A backend run a certain way: its column's label, and the bench's arguments that choose it. */
+  /** Single benchmark configuration (branch `side`, table column `label`, `backend` name, and `workers`). */
   final case class Config(side: Side, label: String, backend: String, workers: Int)
 
   private def copyTree(from: Path, to: Path): Unit =
@@ -106,7 +105,7 @@ object Compare {
       else Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
     }
 
-  /** A worktree of `ref`, with this branch's bench in it and the other branch's `BenchMain`s in place of ours. */
+  /** Creates a git worktree for `options.other` overlaid with this branch's benchmarks and `io-bench/other` mains. */
   private def otherSide(root: File, options: Options): Side = {
     val dir = new File(root, options.work + "/other").getAbsoluteFile()
     if dir.exists() then exec(root, Map.empty, "git", "worktree", "remove", "--force", dir.getPath()): Unit
@@ -137,7 +136,7 @@ object Compare {
     Side(options.other, dir, git(dir, "rev-parse", "--short", "HEAD"))
   }
 
-  /** The Scala Native a side's bench is linked with, as its build resolves it. */
+  /** Resolves the Scala Native version used by `side`'s `ioCapBenchNative` build. */
   private def nativeVersion(side: Side): String = {
     val listed = sbt(side.dir, "show ioCapBenchNative/libraryDependencies")
     """org\.scala-native:nativelib:([^\s,:]+)""".r.findFirstMatchIn(listed).map(_.group(1)).getOrElse("unknown")
@@ -147,7 +146,7 @@ object Compare {
 
   private val line = """bench:\s+(\S+)\s+\d+ ops\s+[\d.]+ s\s+([\d.]+) us/op""".r
 
-  /** The figures in a run's output, by scenario, in the order they were printed. */
+  /** Parses `(scenarioName, usPerOp)` pairs from benchmark output in printed order. */
   private def figures(output: String): Seq[(String, Double)] =
     line.findAllMatchIn(output).map(found => found.group(1) -> found.group(2).toDouble).toSeq
 
@@ -162,14 +161,14 @@ object Compare {
     Seq("--backend", config.backend, "--workers", config.workers.toString, "--scale", scale.toString) ++
       Seq("--repeat", repeat.toString) ++ options.scenarios.toSeq.flatMap(Seq("--scenarios", _))
 
-  /** One JVM that repeats the scenarios: the median of each one's figures after the warm-up. */
+  /** Runs a JVM benchmark configuration with repeats and returns per-scenario medians after dropping warm-up rounds. */
   private def runJvm(config: Config, options: Options): Map[String, Double] = {
     val args = benchArgs(config, options.jvmScale, options.jvmRepeats, options).mkString(" ")
     val (_, output) = exec(config.side.dir, nightly, "sbt", "--server", "-batch", "-no-colors", s"ioCapBenchJVM/run $args")
     figures(output).groupMap(_._1)(_._2).view.mapValues(all => median(all.drop(options.jvmWarmups))).toMap
   }
 
-  /** The release binary sbt linked for `side`. */
+  /** Locates the linked Scala Native release binary for `side`. */
   private def nativeBinary(side: Side): File = {
     val out = side.dir.toPath.resolve("target/out")
     Files
@@ -183,7 +182,7 @@ object Compare {
       .getOrElse(throw new RuntimeException(s"no bench binary under $out"))
   }
 
-  /** The binary run `nativeRounds` times: the median of each scenario's figures. */
+  /** Runs the native binary `options.nativeRounds` times and returns per-scenario medians. */
   private def runNative(config: Config, binary: File, options: Options): Map[String, Double] = {
     val args = benchArgs(config, options.nativeScale, 1, options)
     val all = (1 to options.nativeRounds).flatMap { _ =>

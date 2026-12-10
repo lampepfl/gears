@@ -4,9 +4,8 @@ import java.nio.channels.{ServerSocketChannel, SocketChannel}
 
 import Cache.*
 
-/** The scenarios of `io-bench/stacks/README.md` as blocking code: the JDK's channels in blocking mode, each side of a
-  * connection a thread of its own that reads and writes and is parked by the JDK when it would block. How the threads
-  * are started, and waited for, is the stack's (`Tasks`): virtual threads by hand, or Ox's forks.
+/** Blocking JDK channel implementation of the `io-bench/stacks/README.md` scenarios, assigning one thread per side of
+  * each connection. Thread spawning and joining is abstracted behind `Tasks` (manual virtual threads or Ox forks).
   */
 final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
   import BlockingScenarios.*
@@ -55,7 +54,7 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
     channel
   }
 
-  /** `count` connections through one listener, made one after another, each as (client end, server end). */
+  /** Opens `count` connected `(client, server)` channel pairs sequentially through one listener. */
   private def connected(count: Int)(use: List[(SocketChannel, SocketChannel)] => Unit): Unit = {
     val server = listen()
     val pairs = List.fill(count) {
@@ -69,7 +68,7 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
     }
   }
 
-  /** Reads until `buf` is full; fails at the end of the stream. */
+  /** Fills `buf` completely from `channel`, throwing on unexpected EOF. */
   private def readFully(channel: SocketChannel, buf: ByteBuffer): Unit =
     while buf.hasRemaining() do
       if channel.read(buf) < 0 then throw new java.io.EOFException("The connection ended within a message")
@@ -172,12 +171,12 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
 
   // ---- the session cache
 
-  /** One end of a connection that carries RESP values: an array, and a buffer over it for the channel. */
+  /** Helper wrapping a byte array and `ByteBuffer` view to frame RESP messages on a blocking `SocketChannel`. */
   private final class RespEnd(channel: SocketChannel, size: Int) {
     val bytes = new Array[Byte](size)
     private val buf = ByteBuffer.wrap(bytes)
 
-    /** Reads once, whatever has come, at `have`: how many bytes there are then. */
+    /** Performs one read into `bytes` starting at `have` and returns the new total byte count. */
     def more(have: Int): Int = {
       buf.limit(bytes.length)
       buf.position(have)
@@ -185,7 +184,7 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
       buf.position()
     }
 
-    /** Receives one value, however many reads it comes in: where it ends. */
+    /** Reads until a complete RESP value is buffered and returns its ending offset. */
     def receive(): Int = {
       var have = 0
       var end = -1
@@ -224,9 +223,8 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
     }
   }
 
-  /** The cache as `tcp-realistic-gather` keeps it: a value is a direct buffer of its own, and an answer is buffers, a
-    * line for its length, the value's own buffer and a line's end, for a gathering write to send with no copy of the
-    * value.
+  /** Session cache variant for `tcp-realistic-gather` storing values as direct `ByteBuffer`s so responses can be sent
+    * zero-copy via gathering writes.
     */
   private final class GatheringCache {
     private val values = new java.util.HashMap[String, ByteBuffer]()
@@ -384,7 +382,7 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
       }
     }
 
-  /** The work of `tcp-realistic` with nothing between the two sides. */
+  /** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
   private def work(name: String, count: Int, rounds: Int): Unit =
     timed(name, rounds.toLong * count) {
       val request = new Array[Byte](LargestValue)
@@ -406,10 +404,10 @@ final class BlockingScenarios(tasks: BlockingScenarios.Tasks) {
 
 object BlockingScenarios {
 
-  /** How a stack runs blocking tasks side by side. */
+  /** Concurrency abstraction for running blocking tasks concurrently. */
   trait Tasks {
 
-    /** Runs every task, each on a thread of its own, and returns when all have: the first failure is thrown. */
+    /** Runs all `tasks` concurrently on separate threads and waits for all to finish, rethrowing the first failure. */
     def all(tasks: Seq[() => Unit]): Unit
   }
 
@@ -444,7 +442,9 @@ object BlockingScenarios {
     case other :: _                       => throw new IllegalArgumentException(s"unknown or incomplete argument: $other")
   }
 
-  /** The JDK's virtual threads run on a pool of this many carrier threads: said before the first one is made. */
+  /** Configures `jdk.virtualThreadScheduler.parallelism` to `workers` (must be called before starting virtual
+    * threads).
+    */
   def carriers(workers: Int): Unit = {
     System.setProperty("jdk.virtualThreadScheduler.parallelism", workers.toString)
     System.setProperty("jdk.virtualThreadScheduler.maxPoolSize", math.max(workers, 256).toString)

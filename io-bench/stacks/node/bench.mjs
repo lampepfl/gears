@@ -63,7 +63,7 @@ function listen(serverOptions) {
   });
 }
 
-/** One connection through `server`, as [client end, server end], both with TCP_NODELAY. */
+/** Opens one connected `[client, server]` socket pair through `server` with `TCP_NODELAY` enabled. */
 function connectPair(server, clientOptions) {
   return new Promise((resolve, reject) => {
     let client;
@@ -236,16 +236,16 @@ const BATCH = 16; // how many requests go at once in `tcp-realistic-bulk`
 const LARGEST_BATCH = BATCH * LARGEST;
 const CR = 13, LF = 10, DOLLAR = 36, STAR = 42, COLON = 58, MINUS = 45, ZERO = 48;
 
-/** RESP, the protocol of Redis: values written into buffers, and found in them. */
+/** Minimal Redis RESP protocol encoder/decoder over Node Buffers. */
 const latin1 = (text) => Buffer.from(text, 'latin1');
 
-/** Writes `bytes` at `at`: where it ends. */
+/** Copies `bytes` into `into` starting at `at` and returns the ending offset. */
 function put(into, at, bytes) {
   bytes.copy(into, at);
   return at + bytes.length;
 }
 
-/** Writes `number` in decimal and the end of a line. */
+/** Writes `number` in decimal followed by `\r\n` and returns the ending offset. */
 function putLine(into, at, number) {
   const end = at + into.latin1Write(String(number), at);
   into[end] = CR;
@@ -253,7 +253,7 @@ function putLine(into, at, number) {
   return end + 2;
 }
 
-/** Writes a bulk string: `$`, its length, a line's end, its bytes, a line's end. */
+/** Writes a RESP bulk string (`$<len>\r\n<bytes>\r\n`) and returns the ending offset. */
 function putBulk(into, at, from, start, length) {
   into[at] = DOLLAR;
   const body = putLine(into, at + 1, length);
@@ -263,13 +263,13 @@ function putBulk(into, at, from, start, length) {
   return body + length + 2;
 }
 
-/** Where the line that begins at `at` ends, past its `\r\n`; -1 if it has not all come. */
+/** Returns the offset immediately past `\r\n` for the line starting at `at`, or `-1` if incomplete. */
 function lineEnd(buffer, at, until) {
   for (let i = at; i + 1 < until; i++) if (buffer[i] === CR && buffer[i + 1] === LF) return i + 2;
   return -1;
 }
 
-/** The decimal number from `at` to the end of its line. */
+/** Parses a decimal integer from `at` up to `\r`. */
 function number(buffer, at) {
   let i = at;
   const negative = buffer[i] === MINUS;
@@ -279,7 +279,7 @@ function number(buffer, at) {
   return negative ? -value : value;
 }
 
-/** Where the value that begins at `at` ends; -1 if it has not all come. */
+/** Returns the ending offset of the complete RESP value starting at `at`, or `-1` if incomplete. */
 function respEnd(buffer, at, until) {
   const line = lineEnd(buffer, at, until);
   if (line < 0) return -1;
@@ -306,12 +306,12 @@ const GET = latin1('*2\r\n$3\r\nGET\r\n');
 const INCR = latin1('*2\r\n$4\r\nINCR\r\n');
 const S = 83, G = 71, I = 73;
 
-/** The cache: what it keeps for one connection, and how it answers `SET`, `GET` and `INCR`. */
+/** In-memory session cache serving `SET`, `GET`, and `INCR` RESP commands. */
 class CacheServer {
   constructor(values = new Map()) { this.values = values; }
 
-  /** Answers the command that begins at `from` in `request`, an array of bulk strings, into `response` at `out`:
-   * where the answer ends. */
+  /** Handles one RESP bulk-string command starting at `from` in `request`, writing the reply into `response` at `out`
+   * and returning the ending offset. */
   handle(request, from, response, out) {
     const until = request.length;
     const parts = number(request, from + 1);
@@ -346,13 +346,13 @@ class CacheServer {
 
 const CRLF = latin1('\r\n');
 
-/** The cache as `tcp-realistic-gather` keeps it: an answer is written as its parts, a line for its length, the value's
- * own buffer and a line's end, for Node to send together with no copy of the value. */
+/** Session cache variant for `tcp-realistic-gather` writing response headers, stored value buffers, and CRLF parts
+ * directly to the corked socket without copying values. */
 class GatheringCache {
   values = new Map();
   counts = new Map();
 
-  /** Answers the command that begins at `from` in `request`, writing the answer's parts to `socket`. */
+  /** Handles one RESP command starting at `from` in `request`, writing its response slices directly to `socket`. */
   answer(request, from, socket) {
     const until = request.length;
     const parts = number(request, from + 1);
@@ -385,15 +385,14 @@ class GatheringCache {
   }
 }
 
-/** A client of the cache, for the user `id`: it keeps the user's sessions there, reads them back, and counts the
- * user's requests. What it asks follows from the request's number, and it knows what each answer must be. */
+/** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected responses. */
 class CacheClient {
   kept = new Map();
   hits = 0;
   expected = null;
   constructor(id) { this.id = id; }
 
-  /** A session as a program would keep one: a document of JSON, some 500 bytes of it. */
+  /** Builds a ~500-byte JSON session payload for sequence `i`. */
   session(i) {
     const id = this.id;
     const hex = (x) => (x >>> 0).toString(16);
@@ -408,8 +407,8 @@ class CacheClient {
     return latin1(text);
   }
 
-  /** Writes request `i` into `request` at `out`: where it ends. One in five keeps a session, one in five counts a
-   * request, and the rest read a session back. What its answer must be is `expected`. */
+  /** Encodes request `i` into `request` at `out` (20% `SET`, 20% `INCR`, 60% `GET`), storing the expected reply in
+   * `this.expected` and returning the ending offset. */
   request(i, request, out) {
     if (i % 5 === 3) {
       this.hits++;
@@ -435,7 +434,7 @@ class CacheClient {
     return putBulk(request, put(request, out, GET), key, 0, key.length);
   }
 
-  /** Fails unless the bytes of `response` from `at` to `end` are `right`, the answer to request `i`. */
+  /** Verifies that `response[at..end)` matches the expected bytes `right` for request `i`, throwing otherwise. */
   check(i, right, response, at, end) {
     if (right.length !== end - at || right.compare(response, at, end) !== 0)
       throw new Error(`request ${i} of client ${this.id} was answered wrongly`);
@@ -458,7 +457,7 @@ function onValues(socket, onValue) {
   });
 }
 
-/** Writes `length` bytes of `value` to `socket`, in a buffer Node keeps. */
+/** Copies `length` bytes of `value` into a fresh Node Buffer and writes it to `socket`. */
 function sendValue(socket, value, length) {
   socket.write(Buffer.from(value.subarray(0, length)));
 }
@@ -519,8 +518,8 @@ function onValuesTogether(socket, onValue, after) {
   });
 }
 
-/** As `tcpRealistic`, the requests sent `BATCH` at once, as a client that pipelines sends them: the server answers
- * every request that came together in one write, and the client checks every answer that came together. */
+/** Pipelined variant of `tcpRealistic` sending `BATCH` requests per write; the server replies to all parsed requests
+ * from each read in one write, and the client validates responses in batches. */
 async function tcpRealisticBulk(name, connections, rounds, gathering) {
   const server = await listen();
   const pairs = [];
@@ -610,7 +609,7 @@ async function tcpRealisticBulk(name, connections, rounds, gathering) {
   await closeServer(server);
 }
 
-/** The work of `tcp-realistic` with nothing between the two sides: what the scenario costs beside its I/O. */
+/** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
 function workRealistic(name, connections, rounds) {
   const request = Buffer.alloc(LARGEST);
   const response = Buffer.alloc(LARGEST);
@@ -724,9 +723,8 @@ async function once(name) {
   }
 }
 
-/** The cache as a server of its own, for a client that is not this program's, `redis-benchmark` say: it listens on
- * `port` and serves every connection that comes, answering every request that came together in one write. Its table
- * is one for every connection, as Redis's is. */
+/** Standalone RESP cache server on `port` for external benchmarks such as `redis-benchmark`, sharing one map across
+ * all connections and replying to each read's commands in one write. */
 function serveCache(port) {
   const table = new Map();
   const server = net.createServer((socket) => {
