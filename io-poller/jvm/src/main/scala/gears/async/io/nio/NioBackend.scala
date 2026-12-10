@@ -3,54 +3,51 @@ package nio
 
 import gears.async.Async
 
-/** The JVM backend, over the JDK's channels and selectors, on the JDK's own virtual threads.
+/** JVM backend built on JDK NIO channels, selectors, and virtual threads scheduled by the JDK.
   *
-  * A program's futures are virtual threads on the JDK's scheduler. Beside them runs a pool of workers (`NioScheduler`),
-  * as the kqueue backend's are, each with a selector, a heap of timers and an inbox. An op is tried on the thread
-  * performing it, and one that must wait is given to a worker, which does its work when its handle is ready, or fires
-  * its time limit, and wakes the future. It needs nothing of the JDK beyond its public interface.
+  * Futures run as virtual threads on the JDK's scheduler alongside a pool of I/O workers (`NioScheduler`), each owning
+  * a `Selector`, timer heap, and task inbox. Operations are attempted immediately on the caller's thread; if an
+  * operation must wait, a worker handles readiness notifications or timeouts and wakes the future. Uses only public JDK
+  * APIs.
   *
-  * An op that waits costs a wake-up of the worker's thread and then another of the future's, on the JDK's scheduler,
-  * which between two ends on one machine is most of what the op takes. Nothing here tries to avoid them, as trying an
-  * op again before it waits would: that only ever helps when the other end answers within microseconds, which over a
-  * network it does not. A program that minds runs over `NioPoolBackend`, where a future woken by a worker goes on on
-  * that worker's thread.
+  * Waiting operations incur two thread wake-ups (the I/O worker and then the virtual thread on the JDK scheduler).
+  * Programs sensitive to that handoff latency can use `NioPoolBackend`, which runs woken futures directly on the I/O
+  * worker's thread.
   */
 object NioBackend extends Backend {
   type Interface = NioOps.type
 
   def pool(bufferSize: Int, buffers: Int): BufferPool = new DirectPool(bufferSize, buffers)
 
-  /** Runs `program` beside a pool of one worker for each processor, shutting it down afterwards. The program runs under
-    * the pool's group: a fatal error in a worker cancels it, and is thrown from here once it has unwound.
+  /** Runs `program` alongside a pool with one worker per processor and shuts the pool down afterward. The program runs
+    * under the pool's root group: a fatal worker error cancels it and is rethrown once the program unwinds.
     */
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T =
     runOn(Runtime.getRuntime.availableProcessors, shareable.Starvation.printWarning)(program)
 
-  /** As `run`, on a pool of `workers` workers whose reports of starved workers go to `onStarvation`. */
+  /** Like `run`, with an explicit `workers` count and starvation report handler `onStarvation`. */
   private[io] def runOn[T](workers: Int, onStarvation: shareable.Starvation.Handler)(
       program: Io[Interface] ?=> Async.Spawn ?=> T
   ): T = shareable.PoolRun(new NioThreadsScheduler(workers, onStarvation))(program)
 }
 
-/** The JVM backend with its futures carried by the pool's own workers, in place of the JDK's scheduler: `NioBackend`'s
-  * ops and handles, on a pool that runs the program as the kqueue backend's does on Scala Native. A future woken by a
-  * worker goes on on that worker's thread, with no hand-over to another, and the pool reports and relieves a worker
-  * that is kept from its tasks (see `Starvation`).
+/** JVM backend that mounts virtual threads directly onto the pool's own worker threads instead of the JDK scheduler.
+  * Uses the same operations and handles as `NioBackend`, but futures woken by a worker continue directly on that
+  * worker's thread without a thread handoff, and stalled workers are detected and relieved (see `Starvation`).
   *
-  * The JDK lets nothing but itself schedule virtual threads: a program run over this backend needs
-  * `--add-opens java.base/java.lang=ALL-UNNAMED`, and fails to start without it, saying so.
+  * Because custom virtual-thread schedulers are internal to the JDK, programs using this backend require
+  * `--add-opens java.base/java.lang=ALL-UNNAMED` and fail fast on startup without it.
   */
 object NioPoolBackend extends Backend {
   type Interface = NioOps.type
 
   def pool(bufferSize: Int, buffers: Int): BufferPool = new DirectPool(bufferSize, buffers)
 
-  /** Runs `program` on a pool of one worker for each processor, shutting it down afterwards. */
+  /** Runs `program` on a pool with one worker per processor and shuts the pool down afterward. */
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T =
     runOn(Runtime.getRuntime.availableProcessors, shareable.Starvation.printWarning)(program)
 
-  /** As `run`, on a pool of `workers` workers whose reports of starved workers go to `onStarvation`. */
+  /** Like `run`, with an explicit `workers` count and starvation report handler `onStarvation`. */
   private[io] def runOn[T](workers: Int, onStarvation: shareable.Starvation.Handler)(
       program: Io[Interface] ?=> Async.Spawn ?=> T
   ): T = {

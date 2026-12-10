@@ -8,13 +8,13 @@ import gears.async.io.nio.NioPoolScheduler
 import gears.async.io.shareable.Starvation
 import gears.async.io.shareable.WorkpoolScheduler
 
-/** The pool backend the shared tests run over on the JVM: `NioPoolBackend`, whose futures its workers carry. */
+/** Platform test configuration on the JVM, selecting `NioPoolBackend` for shared pool tests. */
 object PollerPlatform {
   val name = "nio-pool"
 
   val backend: NioPoolBackend.type = NioPoolBackend
 
-  /** Every backend of this platform's, for a check made of each: the one on the JDK's threads besides. */
+  /** All JVM backends (`NioBackend` and `NioPoolBackend`) for tests that run against every backend. */
   val all: List[(String, Backend { type Interface = NioOps.type })] =
     List("on the JDK's threads" -> gears.async.io.nio.NioBackend, "on the pool" -> NioPoolBackend)
 
@@ -25,6 +25,6 @@ object PollerPlatform {
   def scheduler(workers: Int, onStarvation: Starvation.Handler): WorkpoolScheduler[NioOps.type] =
     new NioPoolScheduler(workers, onStarvation)
 
-  /** Not here: the JVM keeps a worker for longer than the threshold as it loads and compiles what a test first runs. */
+  /** Disabled on the JVM because class loading and JIT compilation can transiently stall workers past the threshold. */
   val failsOnStarvation = false
 }
