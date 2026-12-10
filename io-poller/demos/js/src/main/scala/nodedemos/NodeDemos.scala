@@ -7,9 +7,9 @@ import gears.io.demos.{DemoBackends, DemoCommands, DemoRunner}
 
 import scala.scalajs.js
 
-/** The gears demos over the Node.js backend: the testkit's demo command line (`DemoCommands`), linked with
-  * `sbt ioNodeDemos/fastLinkJS` and run by Node.js with the command as its arguments, `node <linked>/main.js timer`.
-  * The demos that need blocking ops, pipes or Unix datagram sockets, which the Node.js backend lacks, fail saying so.
+/** Gears I/O demos over the Node.js backend (`DemoCommands`), linked with `sbt ioPollerDemosJS/fastLinkJS` and run with
+  * `node <linked>/main.js <command>`. Demos requiring blocking ops, pipes, or Unix datagram sockets fail with an
+  * unsupported-capability error since the Node.js backend lacks them.
   */
 object NodeDemos {
   private object Runner extends DemoRunner[NodeOps.type] {
@@ -19,10 +19,8 @@ object NodeDemos {
 
   val backends: DemoBackends = DemoBackends(Seq("node" -> Runner), default = "node")
 
-  /** Scala.js gives a main method no arguments: they are Node's, after the program's and the script's names. A demo
-    * suspends, so the command runs within `js.async`. A command that fails has said why by the time its promise is
-    * rejected: the command line prints a demo's failure and then exits, which Scala.js cannot do for it, so that is
-    * done here.
+  /** Entry point reading CLI arguments from `process.argv.slice(2)` and running `DemoCommands` inside `js.async`. On
+    * rejection, exits with code 1 after the command has printed its error.
     */
   def main(args: Array[String]): Unit = {
     val process = js.Dynamic.global.process

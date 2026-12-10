@@ -7,30 +7,30 @@ import gears.async.io.node.internal.Os
 import java.io.IOException
 import scala.scalajs.js
 
-/** Converts address values to and from the text Node takes and reports, without resolving names. */
+/** Converts between Gears address types and Node.js address strings without performing DNS resolution. */
 private[node] object Addresses {
 
-  /** A datagram socket's two addresses, checked to be of one protocol. */
+  /** Validates that `local` (if non-null) and `remote` share the same IP protocol. */
   def pair(local: IpSocketAddress | Null, remote: IpSocketAddress): (IpSocketAddress | Null, IpSocketAddress) = {
     if local != null && local.address.protocol != remote.address.protocol then
       throw new IllegalArgumentException(s"The local and remote addresses are of different families: $local, $remote")
     (local, remote)
   }
 
-  /** A Unix socket path checked: not empty, with no NUL. */
+  /** Validates that a Unix socket path is non-empty and contains no NUL bytes. */
   def checked(address: UnixAddress): UnixAddress = {
     if address.path.isEmpty then throw new IllegalArgumentException("An empty Unix socket path names no file")
     checkPath(address.path)
     address
   }
 
-  /** Checks a path an op names: a NUL would end it early as a C string. */
+  /** Validates that `path` contains no NUL bytes (which would truncate C strings). */
   def checkPath(path: String): Unit =
     if path.indexOf('\u0000') >= 0 then
       throw new IllegalArgumentException(s"The path has a NUL in it: ${path.replace("\u0000", "\\0")}")
 
-  /** The text Node takes for `address`: an IPv6 scope by its interface's name, which is how Node's addresses carry one,
-    * if the host has an interface of that index, else by its number.
+  /** Formats `address` as a string for Node.js, encoding an IPv6 scope ID using its interface name when known (falling
+    * back to its numeric ID).
     */
   def host(address: IpAddress): String =
     if address.scopeId == 0 then address.toString
@@ -39,14 +39,14 @@ private[node] object Addresses {
       s"$unscoped%${interfaceName(address.scopeId).getOrElse(address.scopeId.toString)}"
     }
 
-  /** `address` as an IPv6 socket takes it: an IPv4 one as its IPv4-mapped IPv6 address. */
+  /** Formats `address` for a dual-stack IPv6 socket, converting IPv4 addresses to IPv4-mapped IPv6 strings. */
   def hostForIPv6(address: IpAddress): String = address.protocol match {
     case Protocol.IPv4 => s"::ffff:$address"
     case Protocol.IPv6 => host(address)
   }
 
-  /** The address Node reports as `text` with `port`: an unscoped IPv4-mapped one, an IPv4 peer of a dual-stack socket,
-    * by its IPv4 address.
+  /** Parses a Node-reported address string and port into an `IpSocketAddress`, unwrapping unscoped IPv4-mapped IPv6
+    * addresses to IPv4.
     */
   def reported(text: Any, port: Any): IpSocketAddress = {
     val address = if js.typeOf(text) == "string" then parse(text.asInstanceOf[String]) else null
@@ -55,7 +55,7 @@ private[node] object Addresses {
     IpSocketAddress(unmapped(address), port.asInstanceOf[Int])
   }
 
-  /** An unscoped IPv4-mapped IPv6 address as the IPv4 address it maps; any other as it is. */
+  /** Unwraps an unscoped IPv4-mapped IPv6 address to IPv4, returning other addresses unchanged. */
   def unmapped(address: IpAddress): IpAddress = {
     val bytes = address.bytes
     if address.protocol == Protocol.IPv6 && address.scopeId == 0 &&
@@ -70,23 +70,22 @@ private[node] object Addresses {
       address <- addresses.iterator
     yield (name, address)
 
-  /** The name of the interface whose IPv6 scope is `scopeId`, if the host has one. */
+  /** Looks up the OS network interface name for IPv6 `scopeId`, if present. */
   def interfaceName(scopeId: Int): Option[String] =
     interfaces.collectFirst {
       case (name, address) if js.typeOf(address.scopeid) == "number" && address.scopeid.asInstanceOf[Int] == scopeId =>
         name
     }
 
-  /** The IPv6 scope of the interface named `name`, if the host has one. */
+  /** Looks up the numeric IPv6 scope ID for network interface `name`, if present. */
   def interfaceScope(name: String): Option[Int] =
     interfaces.collectFirst {
       case (`name`, address) if js.typeOf(address.scopeid) == "number" && address.scopeid.asInstanceOf[Int] > 0 =>
         address.scopeid.asInstanceOf[Int]
     }
 
-  /** The address `text` writes, if it is an IP address written out, an IPv4 one in dotted decimal or an IPv6 one in
-    * hexadecimal groups, with a scope after `%` given by number or by an interface's name; null if it is not one, a
-    * host's name say.
+  /** Parses a numeric IPv4 or IPv6 literal (with optional `%<scope>` by number or interface name), or returns `null` if
+    * `text` is not an IP literal (e.g., a hostname).
     */
   def parse(text: String): IpAddress | Null = {
     val percent = text.indexOf('%')
@@ -129,7 +128,9 @@ private[node] object Addresses {
     val gap = text.indexOf("::")
     if gap >= 0 && text.indexOf("::", gap + 1) >= 0 then return null
 
-    /** The 16-bit groups `part` writes, colon-separated, its last perhaps an IPv4 address; null if it writes none. */
+    /** Parses colon-separated 16-bit IPv6 hex groups (allowing a trailing dotted-IPv4 suffix when `last` is `true`),
+      * or returns `null` if invalid.
+      */
     def groups(part: String, last: Boolean): List[Int] | Null =
       if part.isEmpty then Nil
       else {

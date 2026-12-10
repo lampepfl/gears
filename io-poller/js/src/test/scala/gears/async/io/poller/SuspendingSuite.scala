@@ -6,8 +6,8 @@ import gears.async.js.UnsafeJsAsyncFromSync
 
 import scala.scalajs.js
 
-/** A suite whose tests run gears programs to their end: on Scala.js, where nothing blocks, by suspending the test,
-  * which is run where JSPI can suspend it (`js.async`) and is done when its promise is.
+/** Base test suite for running Gears `Async` programs on Scala.js by wrapping each test in `js.async` for JSPI
+  * suspension.
   */
 abstract class SuspendingSuite extends munit.FunSuite {
   override def test(options: munit.TestOptions)(body: => Any)(using loc: munit.Location): Unit =
@@ -18,6 +18,6 @@ abstract class SuspendingSuite extends munit.FunSuite {
       }.toFuture
     }
 
-  /** Runs `body` as a gears program, and returns what it returns. */
+  /** Runs `body` inside `Async.fromSync` (suspending via JSPI) and returns its result. */
   protected def blocking[T](body: Async.Spawn ?=> T): T = Async.fromSync(using UnsafeJsAsyncFromSync)(body)
 }

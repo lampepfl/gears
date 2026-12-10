@@ -6,21 +6,16 @@ import scala.scalajs.js
 import scala.scalajs.js.typedarray.TypedArrayBufferOps.*
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** A stream of Node's, a `net.Socket`, read and written without waiting.
+/** Non-blocking `ByteSource` and `ByteSink` wrapper around a Node `net.Socket`.
   *
-  * It is read as Node's flowing streams are: Node hands over each chunk as it takes it from the system, and a read that
-  * is waiting takes it there and then. A chunk no read is waiting for is kept here and Node is told to pause, which has
-  * it keep what else it takes, up to its high-water mark, and then leave the rest to the system, so a peer that sends
-  * to a program that does not read is held back as the system would hold it; the read that takes the last of what is
-  * kept has Node resume. What is kept is the chunks Node had handed over by the time it paused: one, as a rule.
+  * Reads use flowing mode with backpressure: incoming `"data"` chunks are handed to a waiting reader or buffered while
+  * calling `socket.pause()` (so Node buffers up to its high-water mark and then stops reading from the OS, preserving
+  * TCP flow control); draining the buffered chunk calls `socket.resume()`.
   *
-  * It is written one chunk at a time, of at most `ChunkSize` bytes, the next not taken until Node has handed the last
-  * to the system (its `writableLength` says what it holds): Node itself takes whatever it is given, without bound, and
-  * a write it has taken cannot be taken back, so a write here would block before Node has anything of it, and one that
-  * waited and was then cancelled has written nothing. What Node holds, then, is one chunk at most, as a socket's send
-  * buffer a little larger.
+  * Writes submit at most `ChunkSize` bytes at a time and block further writes while `socket.writableLength > 0` so
+  * Node never buffers unboundedly and a waiting write cancelled before flush has written nothing.
   *
-  * Its listeners are Node's for the life of the stream, its functions made once: an op that waits adds none.
+  * Event listeners are attached once for the lifetime of the stream so waiting operations allocate no Node listeners.
   */
 private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writable: Boolean)
     extends ByteSource
@@ -62,7 +57,9 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     }
   }
 
-  /** `count` bytes were taken of the first chunk kept: the next takes its place, and Node resumes after the last. */
+  /** Advances past `count` consumed bytes in the head buffered chunk, resuming `socket` once all buffered chunks
+    * drain.
+    */
   private def taken(count: Int): Unit = {
     firstAt += count
     if firstAt == firstLength then
@@ -94,9 +91,8 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     tellWriter()
   }
 
-  /** Called once Node has handed the system everything it was given before a write found it still holding some: only
-    * then is a writer waiting to be told. A write that Node hands straight to the system, as most are, has no callback
-    * at all.
+  /** Callback fired once Node finishes flushing previously buffered write data to the OS, waking any waiting writer.
+    * Writes flushed immediately to the OS do not register a callback.
     */
   private val flushed: js.Function1[js.Dynamic, Unit] = failure => {
     flushWatched = false
@@ -104,7 +100,7 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     tellWriter()
   }
 
-  /** What Node holds of the bytes written, not yet handed to the system. */
+  /** Bytes currently buffered inside Node's `net.Socket` awaiting flush to the OS. */
   private def unsent: Int = socket.writableLength.asInstanceOf[Int]
 
   socket.on("error", failed)
@@ -142,8 +138,8 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     else ByteSource.NoneYet
   }
 
-  /** Node holds bytes written before: the writer is told once they have gone. An empty chunk is written behind them,
-    * whose callback comes then, in order.
+  /** Returns `ByteSink.Blocked` when Node still holds buffered bytes, attaching `flushed` via a zero-length write so
+    * the writer is notified once prior bytes flush.
     */
   private def blocked(): Int = {
     if !flushWatched then {
@@ -193,16 +189,14 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     }
   }
 
-  /** Ends the stream for writing: its end goes after what was written. */
+  /** Half-closes the write side (`socket.end()`) after any previously written bytes. */
   def shutdown(): Unit =
     if !shutDown then {
       shutDown = true
       if !closed then socket.end(): Unit
     }
 
-  /** Closes the stream. What Node still holds of the bytes written is sent first, by Node, after this returns, as the
-    * system sends what a closed socket's buffer holds.
-    */
+  /** Closes the stream; any bytes still buffered in Node are flushed afterward (matching OS socket close behavior). */
   def close(done: () => Unit): Boolean = {
     first = null
     behind.clear()
@@ -215,7 +209,7 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
 
 private[node] object NodeStream {
 
-  /** The most a write hands Node at once. */
+  /** Maximum bytes handed to Node in a single `socket.write` call. */
   inline val ChunkSize = 65536
 
   val ignore: js.Function1[js.Dynamic, Unit] = _ => ()

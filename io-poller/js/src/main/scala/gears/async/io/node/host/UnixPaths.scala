@@ -5,12 +5,12 @@ import gears.async.io.node.internal.Fs
 import java.io.IOException
 import scala.scalajs.js
 
-/** The socket files of Unix listeners. */
+/** Filesystem helpers for managing Unix domain listener socket files. */
 private[node] object UnixPaths {
   private val asBigInts = js.Dynamic.literal(throwIfNoEntry = false, bigint = true)
   private var renames = 0L
 
-  /** What tells the file at `path` from any other, its device and inode, or null if there is none. */
+  /** Returns a `"dev:ino"` identity string for `path` (not following symlinks), or `null` if absent. */
   def identity(path: String): String | Null =
     try
       Fs.lstatSync(path, asBigInts).toOption match {
@@ -19,8 +19,8 @@ private[node] object UnixPaths {
       }
     catch case _: js.JavaScriptException => null
 
-  /** Makes way for a listener at `path`: removes a socket file there, a server's that ran before or runs still, and
-    * fails for any other kind of file, which is left.
+  /** Unlinks an existing Unix socket file at `path` before binding; throws `IOException` without deleting if `path` is
+    * any other file type.
     */
   def clear(path: String): Unit = NodeErr.guard {
     Fs.lstatSync(path, asBigInts).toOption match {
@@ -31,10 +31,9 @@ private[node] object UnixPaths {
     }
   }
 
-  /** Closes a listener that bound `path` as the file `own`, with `close`. Node removes the path as it closes the
-    * listener, whatever is there, and at once, within the call; so if the file there is no longer the listener's own,
-    * but one a later listener bound in its place, it is moved aside for the close and moved back after, within this
-    * turn of the event loop.
+  /** Runs `close` for a Unix listener that originally bound `path` with identity `own`. Because Node unconditionally
+    * unlinks `path` synchronously during `server.close()`, if a newer listener has replaced `path`, temporarily renames
+    * it aside and restores it within the same event-loop turn.
     */
   def closing(path: String, own: String | Null)(close: () => Unit): Unit = {
     val there = identity(path)

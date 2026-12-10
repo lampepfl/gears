@@ -13,8 +13,7 @@ import scala.scalajs.js.typedarray.Uint8Array
 
 private[node] object Slots {
 
-  /** An op performed with a slot not yet cleared fails, doing nothing: what it opened or took would have nowhere to go.
-    */
+  /** Throws `IllegalArgumentException` if `slot` is non-empty so an operation cannot leak its result. */
   def requireEmpty(slot: Slot[?]): Unit =
     if !slot.isEmpty then
       throw new IllegalArgumentException(
@@ -22,32 +21,28 @@ private[node] object Slots {
       )
 }
 
-/** Where a read puts what it read: the caller's buffers, or a slot, as a buffer of a pool's. One read op serves both,
-  * over a stream or a file.
+/** Destination strategy for stream and file reads: either caller-provided `ByteBuffer`s or a `Slot[Received]` backed by
+  * a `NodePool`.
   */
 private[node] sealed trait ReadInto {
 
-  /** Checked as the read is entered: an `IllegalArgumentException` if it could take nothing. */
+  /** Validates the destination on operation entry, throwing `IllegalArgumentException` if invalid. */
   def check(): Unit
 
-  /** The most bytes one read may bring. */
+  /** Maximum number of bytes this destination can accept in one read. */
   def room: Int
 
-  /** Asked before any byte is taken from where it is read: fails if it could not be put, so that a read refused has
-    * taken none.
-    */
+  /** Pre-check called before consuming bytes from the source so a rejected read drops no data. */
   def ready(): Unit = ()
 
-  /** Takes what was read, at most `room` bytes; null at the end, when nothing was. */
+  /** Delivers up to `room` read bytes to this destination, or `null` at EOF. */
   def take(chunk: Uint8Array | Null): Unit
 
-  /** The one buffer the read is into, if it is into one whose memory JavaScript has: a source then copies into it as it
-    * takes the bytes. Null otherwise.
-    */
+  /** Returns the single JS-accessible target `ByteBuffer` if available (allowing zero-staging copies), or `null`. */
   def single: ByteBuffer | Null = null
 }
 
-/** Into the caller's buffers, one or several, each filled before the next is begun. */
+/** `ReadInto` destination filling caller-supplied `ByteBuffer`s in order. */
 private[node] final class IntoBuffers(bufs: Array[ByteBuffer]) extends ReadInto {
   def check(): Unit =
     if NodeBuffer.remaining(bufs) == 0 then
@@ -62,7 +57,7 @@ private[node] final class IntoBuffers(bufs: Array[ByteBuffer]) extends ReadInto 
   override val single: ByteBuffer | Null = if bufs.length == 1 && bufs(0).hasArrayBuffer() then bufs(0) else null
 }
 
-/** Into a slot, as a buffer of `pool`'s: the chunk Node handed over, with no copy. */
+/** `ReadInto` destination wrapping Node's chunk directly as a `Received` from `pool` without copying. */
 private[node] final class IntoPool(pool: NodePool, slot: Slot[Received]) extends ReadInto {
   def check(): Unit = Slots.requireEmpty(slot)
 
@@ -76,7 +71,7 @@ private[node] final class IntoPool(pool: NodePool, slot: Slot[Received]) extends
   def take(chunk: Uint8Array | Null): Unit = slot.set(pool.received(chunk))
 }
 
-/** A read of a stream: at once if bytes, or the end, have come, else as the handle's waiter until they do. */
+/** Stream read operation: completes immediately if bytes or EOF are ready, otherwise waits on `handle`. */
 private[node] abstract class AbstractStreamReadOp(handle: StreamReadable, into: ReadInto)
     extends AbstractReadinessOp[StreamReadable](handle) {
   override def onEntry(): Unit = into.check()
@@ -105,9 +100,8 @@ private[node] abstract class AbstractStreamReadOp(handle: StreamReadable, into: 
   }
 }
 
-/** A write to a stream, from the caller's buffers, one or several, each drained before the next is begun: at once if
-  * the stream takes bytes, else as the handle's waiter until it does. With nothing to write, it is done, moving
-  * nothing.
+/** Stream write operation draining `bufs` in order: completes immediately if the stream accepts bytes (or if `bufs` is
+  * empty), otherwise waits on `handle`.
   */
 private[node] abstract class AbstractStreamWriteOp(handle: StreamWritable, bufs: Array[ByteBuffer])
     extends AbstractReadinessOp[StreamWritable](handle) {

@@ -8,16 +8,14 @@ import java.io.IOException
 import scala.scalajs.js
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** A FIFO's read end as a source, read by its descriptor with `fs.read`, which on a descriptor that does not block
-  * returns at once with what the system has: bytes; nothing, the end, when no writer has the FIFO open; or that it
-  * would block, when one has and nothing is written. So a read finds the end where the interface says it is, before the
-  * first writer and after each, and goes on to the next writer's bytes.
+/** `ByteSource` for a FIFO read end backed by non-blocking `fs.read` calls. Non-blocking `fs.read` distinguishes
+  * available bytes, EOF (when no writer has the FIFO open), and `EAGAIN` (when a writer is attached with no data yet),
+  * allowing reads to observe EOF before/after each writer and continue reading from subsequent writers.
   *
-  * What Node does not give is word of when a FIFO that would block can be read: its streams, which wait for that, never
-  * report a FIFO's end when its writer closes (probed on macOS, Node 26). While an op waits, the source therefore looks
-  * again, after a millisecond at first and less often as it goes on waiting, up to `SlowestLook`: the one place this
-  * backend polls. A look is a call of Node's that runs to its end, so what it finds after its read was cancelled stays
-  * for the next read, no byte lost, and a close waits for it.
+  * Because Node streams do not report EOF on a FIFO when its writer closes (verified on macOS, Node 26), waiting reads
+  * poll with exponential backoff from 1 ms up to `SlowestLook` ms—the only polling path in the Node backend. Any bytes
+  * read by an in-flight `fs.read` after cancellation are buffered for the next read, and close waits for in-flight
+  * polls.
   */
 private[node] final class FifoSource(fd: Int) extends ByteSource {
   private def timers = NodeSource
@@ -123,7 +121,7 @@ private[node] final class FifoSource(fd: Int) extends ByteSource {
     Fs.close(fd, closed)
   }
 
-  /** Stops looking, and closes the descriptor once no look is under way. */
+  /** Stops polling and closes the fd once any in-flight `fs.read` finishes. */
   def close(done: () => Unit): Boolean = {
     wanted = false
     forget()
@@ -134,13 +132,13 @@ private[node] final class FifoSource(fd: Int) extends ByteSource {
 
 private[node] object FifoSource {
 
-  /** The longest a waiting read goes between looks, in milliseconds. */
+  /** Maximum polling backoff interval in milliseconds for a waiting FIFO read. */
   inline val SlowestLook = 16
 
-  /** The most one look reads. */
+  /** Maximum bytes read per `fs.read` poll. */
   inline val Chunk = 65536
 
-  /** The flags a FIFO, or a file, opens with: for reading or for writing, and never blocking. */
+  /** Returns non-blocking `fs.open` flags for reading (`write = false`) or writing (`write = true`). */
   def flags(write: Boolean): Int = {
     val constants = Fs.constants
     (if write then constants.O_WRONLY else constants.O_RDONLY).asInstanceOf[Int] |

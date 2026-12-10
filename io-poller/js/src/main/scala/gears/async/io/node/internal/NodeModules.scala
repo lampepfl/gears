@@ -2,23 +2,25 @@ package gears.async.io.node.internal
 
 import scala.scalajs.js
 
-/** Node's globals that Scala.js has no facade for. */
+/** Node.js global functions lacking built-in Scala.js facades. */
 private[node] object NodeGlobals {
 
-  /** Calls `body` on the event loop's next turn, after the I/O events of this one, and returns what cancels it. */
+  /** Schedules `body` via Node's `setImmediate` (next event-loop turn after I/O); returns the handle for
+    * cancellation.
+    */
   def setImmediate(body: js.Function0[Unit]): js.Dynamic = js.Dynamic.global.setImmediate(body)
 
   def clearImmediate(immediate: js.Dynamic): Unit = js.Dynamic.global.clearImmediate(immediate): Unit
 }
 
-/** Node's `net` module: stream sockets, IP and Unix, and what else Node reads and writes as one, by descriptor. */
+/** Facade for Node's `node:net` module (IP/Unix stream sockets and fd-backed `net.Socket` wrappers). */
 @js.native
 @js.annotation.JSImport("node:net", js.annotation.JSImport.Namespace)
 private[node] object Net extends js.Object {
   def connect(options: js.Object): js.Dynamic = js.native
   def createServer(options: js.Object): js.Dynamic = js.native
 
-  /** A stream over what `options` names: a descriptor, `fd`. */
+  /** Node `net.Socket` constructor accepting options such as an existing file descriptor (`fd`). */
   @js.native
   class Socket(options: js.Object) extends js.Object
 }
@@ -37,7 +39,7 @@ private[node] object Dgram extends js.Object {
   def createSocket(options: js.Object): js.Dynamic = js.native
 }
 
-/** Node's `fs` module: files, by its calls that take a callback, and a few that return at once. */
+/** Facade for Node's `node:fs` module (callback-based and synchronous file operations). */
 @js.native
 @js.annotation.JSImport("node:fs", js.annotation.JSImport.Namespace)
 private[node] object Fs extends js.Object {
@@ -68,7 +70,7 @@ private[node] object Fs extends js.Object {
   def close(fd: Int, done: js.Function1[js.Dynamic, Unit]): Unit = js.native
 }
 
-/** Node's `dns` module: name lookups by the system's resolver, on Node's own threads. */
+/** Facade for Node's `node:dns` module (asynchronous system resolver lookups). */
 @js.native
 @js.annotation.JSImport("node:dns", js.annotation.JSImport.Namespace)
 private[node] object Dns extends js.Object {

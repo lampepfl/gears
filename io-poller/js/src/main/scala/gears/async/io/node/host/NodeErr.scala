@@ -2,10 +2,10 @@ package gears.async.io.node.host
 
 import scala.scalajs.js
 
-/** Node's failures, JavaScript errors, as the interface's: `IOException`s. */
+/** Translates Node.js / JavaScript errors into `java.io.IOException`s. */
 private[node] object NodeErr {
 
-  /** The failure an error of Node's is, with its message, which names the system's error and the call. */
+  /** Converts a Node.js error object or JS exception into an `IOException` preserving its message. */
   def io(error: Any): java.io.IOException = error match {
     case failure: java.io.IOException                    => failure
     case js.JavaScriptException(inner)                   => io(inner)
@@ -17,10 +17,10 @@ private[node] object NodeErr {
       else String.valueOf(other))
   }
 
-  /** Whether a callback of Node's was given an error. */
+  /** Returns `true` if a Node callback's `error` argument is non-null and defined. */
   def failed(error: js.Dynamic): Boolean = error != null && !js.isUndefined(error)
 
-  /** Runs a call of Node's that may throw a JavaScript error as one that throws an `IOException`. */
+  /** Executes `body`, converting any thrown JavaScript exception into an `IOException`. */
   inline def guard[T](inline body: T): T =
     try body
     catch case js.JavaScriptException(error) => throw io(error)

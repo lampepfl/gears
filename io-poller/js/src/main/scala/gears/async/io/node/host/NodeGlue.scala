@@ -5,8 +5,8 @@ import scala.scalajs.js.annotation.JSImport
 import scala.scalajs.js.typedarray.ArrayBuffer
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** The source of `NodeGlue`, as the module's address, a `data:` URL: there is no file to keep beside whatever links the
-  * backend. An address ends at a `?` or a `#`, and a `%` escapes: the source has none of them.
+/** Inline JavaScript source for `NodeGlue` encoded as a `data:` URL so no external `.mjs` file needs to be bundled.
+  * Must not contain `?`, `#`, or `%` characters (which are URL-special in unencoded `data:` URLs).
   */
 private[node] object NodeGlueModule {
   final val Address =
@@ -47,21 +47,20 @@ private[node] object NodeGlueModule {
       " export function allocate(n) { return Buffer.allocUnsafe(n); }"
 }
 
-/** A module of JavaScript's own, imported as the program is loaded: each of its functions is one call out of
-  * WebAssembly where the same written in Scala would be a call for every step, and a call across costs more than the
-  * step it makes.
+/** Inline JS helper module batching hot Node/buffer operations into single Wasm-to-JS calls to avoid per-step JS FFI
+  * overhead.
   */
 @js.native
 @JSImport(NodeGlueModule.Address, JSImport.Namespace)
 private[node] object NodeGlue extends js.Object {
 
-  /** Writes a copy of `count` bytes of `memory`, from `offset`, to `socket`, with no callback, and gives `count`; or
-    * writes nothing and gives -1 if Node still holds bytes written before.
+  /** Copies `count` bytes from `memory` at `offset` and writes them to `socket` (returning `count`), or returns `-1`
+    * without writing if `socket` still has buffered outgoing bytes.
     */
   def putFrom(socket: js.Dynamic, memory: ArrayBuffer, offset: Int, count: Int): Int = js.native
 
-  /** Sends a copy of `count` bytes of `memory`, from `offset`, as one packet from `socket`, to `port` at `host`, or to
-    * the socket's peer if `host` is undefined: `sent` is called once Node has.
+  /** Copies `count` bytes from `memory` at `offset` and sends them as a datagram via `socket` to `host`:`port` (or to
+    * the connected peer if `host` is undefined), invoking `sent` on completion.
     */
   def sendFrom(
       socket: js.Dynamic,
@@ -82,14 +81,13 @@ private[node] object NodeGlue extends js.Object {
   /** Copies `count` bytes of `memory`, from `offset`, into `chunk` at `at`. */
   def copyOut(memory: ArrayBuffer, offset: Int, count: Int, chunk: Uint8Array, at: Int): Unit = js.native
 
-  /** Writes the first `count` bytes, at most 32, of the eight words into `chunk` at `at`: a word's lowest byte first.
-    */
+  /** Writes up to 32 bytes (`count`) from eight little-endian 32-bit words into `chunk` starting at `at`. */
   def pour(chunk: Uint8Array, at: Int, count: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int)
       : Unit =
     js.native
 
-  /** Hands `count` bytes of `chunk`, from `from`, to `into`, 32 at a call as eight words, a word's lowest byte first;
-    * the last call has what is left, and zeros after.
+  /** Streams `count` bytes from `chunk` (starting at `from`) to `into` in 32-byte chunks of eight little-endian 32-bit
+    * words, zero-padding the final chunk.
     */
   def spill(
       chunk: Uint8Array,
@@ -98,8 +96,8 @@ private[node] object NodeGlue extends js.Object {
       into: js.Function8[Int, Int, Int, Int, Int, Int, Int, Int, Unit]
   ): Unit = js.native
 
-  /** A chunk of `n` bytes for Node to keep, not zeroed: a small one is a piece of a block Node allocates ahead, which
-    * costs less than memory of its own.
+  /** Allocates an uninitialized `Uint8Array` of `n` bytes via `Buffer.allocUnsafe` (using Node's slab pool for small
+    * sizes).
     */
   def allocate(n: Int): Uint8Array = js.native
 }

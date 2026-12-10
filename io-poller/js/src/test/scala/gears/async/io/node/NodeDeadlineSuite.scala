@@ -7,10 +7,8 @@ import gears.async.io.testkit.ContractSuite
 import scala.concurrent.duration.*
 import scala.scalajs.js
 
-/** The checks of `ThreadedTimerContract`, which moves a deadline from threads of the host's, as they can be made on
-  * Node.js: that contract does not run here, since Scala.js has no threads to start. What moves a deadline from outside
-  * the program's futures on Node is a callback of the event loop's, so these move it from timers of JavaScript's own,
-  * set outside any future, and the deadline timer must take the move as it would another thread's.
+/** Single-threaded Node.js counterpart to `ThreadedTimerContract`: updates deadlines from raw JavaScript `setTimeout`
+  * callbacks outside Gears futures to verify deadline changes from external event-loop callbacks.
   */
 class NodeDeadlineSuite extends NodeSuite {
   val backend: Backend = NodeBackend
@@ -36,7 +34,7 @@ class NodeDeadlineSuite extends NodeSuite {
       val timer = io.ops.deadlineTimer(start + 60_000_000_000L)
       val waiting = Future(io.perform(timer))
 
-      /** A thousand moves in one callback, none of which the event loop sees but the last, then `finalDeadline`. */
+      /** Performs 1,000 deadline updates in a single JS callback before setting `finalDeadline`. */
       def moveBatch(finalDeadline: () => Long): Unit = {
         var done = false
         js.timers.setTimeout(1) {

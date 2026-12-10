@@ -11,33 +11,24 @@ import gears.io.testkit.SimpleIOResolveChecks
 
 import scala.scalajs.js
 
-/** The testkit's contracts over the Node.js backend. Each suite sees only the capabilities required by its contracts.
+/** Testkit contract suites for `NodeBackend` (each suite sees only the capabilities required by its contracts).
   *
-  * Four contracts are not run, none of which Node.js can meet:
+  * Four contracts are omitted because Node.js cannot support them:
+  *   - `PipeContract`: Node has no standalone OS `Pipes` (stream contracts run over TCP and `NodeMemoryStreamSuite`,
+  *     while general single-use/slot checks are covered by `IpStreamContract`).
+  *   - `BlockingContract`: Scala.js is single-threaded and cannot offload blocking work or use `Thread.sleep`/latches.
+  *   - `UnixDatagramContract`: Node's `dgram` supports UDP only.
+  *   - `ThreadedTimerContract`: Scala.js has no threads; `NodeDeadlineSuite` covers external JS callback updates.
   *
-  *   - `PipeContract`: the backend has no `Pipes`. Node makes no pipe of the system's but for a child process, and one
-  *     held in memory is not a capability. The stream contract it would run over a pipe runs over TCP, and over a
-  *     stream held in memory that is the suites' own (`NodeMemoryStreamSuite`); what it checks of every op, that a
-  *     one-shot op is performed once, by one future, and that an opener refuses an occupied slot, `IpStreamContract`
-  *     checks on listeners.
-  *   - `BlockingContract`: the backend has no `Blocking` ops. A blocking body must run off the thread that runs the
-  *     program's futures, and Scala.js has that one thread alone; its checks also block on latches and `Thread.sleep`,
-  *     which Scala.js has not. What it checks of every op besides, `IpStreamContract` checks on listeners.
-  *   - `UnixDatagramContract`: the backend has no `UnixDatagrams`. Node's `dgram` opens UDP sockets only.
-  *   - `ThreadedTimerContract`: it moves deadlines from threads it starts, and Scala.js starts none.
-  *     `NodeDeadlineSuite` makes the same checks with the moves coming from callbacks of the event loop's.
-  *
-  * A program that asks for a capability the backend lacks is refused when compiling, which `NodeCapabilitySuite`
-  * checks. Within the contracts that run, six checks skip themselves, by the contracts' own `assume`, each for a socket
-  * option Node does not have as the interface means it (see `Options`): keepalive's timings and reuse-port for a stream
-  * socket, don't-fragment (two checks) and reuse-port for a datagram socket, and the buffer sizes of a Unix stream
-  * socket, the rest of that last check running.
+  * `NodeCapabilitySuite` verifies compile-time rejection of unsupported capabilities. Six individual tests skip via
+  * `assume` for socket options unsupported by Node (see `Options`): TCP keepalive timings, stream/datagram `ReusePort`,
+  * datagram `DontFragment`, and Unix stream buffer sizes.
   */
 class NodeContractSuite extends OpsContract with NodeSuite {
   val backend: Backend = NodeBackend
 }
 
-/** What the backend lacks is refused when compiling, not when running. */
+/** Compile-time negative tests ensuring unsupported capabilities fail to compile against `NodeBackend`. */
 class NodeCapabilitySuite extends munit.FunSuite {
   test("a program over the Node.js backend cannot ask for pipes, blocking ops or Unix datagram sockets") {
     assert(compileErrors("val backend: Backend { type Interface <: Pipes } = NodeBackend").nonEmpty)
@@ -47,7 +38,7 @@ class NodeCapabilitySuite extends munit.FunSuite {
   }
 }
 
-/** The stream contracts over a stream held in memory (see `MemoryStreamFixture`), where nothing waits on the system. */
+/** Runs `StreamContract` over in-memory streams (`MemoryStreamFixture`) without OS sockets. */
 class NodeMemoryStreamSuite extends StreamContract with MemoryStreamFixture with NodeSuite {
   val backend: NodeBackend.type = NodeBackend
 
@@ -86,7 +77,7 @@ class NodeFileSuite extends FileContract with NodeSuite {
 class NodeResolveSuite extends ResolveContract with NodeSuite {
   val backend: Backend { type Interface <: Resolving } = NodeBackend
 
-  /** A link-local address of an interface of the host's, written with the interface's name as its zone. */
+  /** Collects local link-local IPv6 addresses formatted with their network interface name as zone ID. */
   override protected def namedScopedAddresses: List[(String, IpAddress)] =
     (for
       (name, addresses) <- Os.networkInterfaces().iterator

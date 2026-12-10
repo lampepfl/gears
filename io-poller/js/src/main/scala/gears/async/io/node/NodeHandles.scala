@@ -19,7 +19,7 @@ import scala.scalajs.js
 import scala.scalajs.js.typedarray.TypedArrayBufferOps.*
 import scala.scalajs.js.typedarray.Uint8Array
 
-/** A handle of the Node.js backend: an I/O object of Node's (see `BaseHandle` for how it is closed). */
+/** Base handle for the Node.js backend wrapping a Node I/O object (see `BaseHandle` for close semantics). */
 sealed abstract class NodeHandle(kind: String, owner: HandleOwner) extends BaseHandle(owner) {
   private val id = NodeHandle.next()
 
@@ -41,19 +41,19 @@ sealed trait NodeReadable extends NodeHandle
 /** A handle that can be written as a stream. */
 sealed trait NodeWritable extends NodeHandle
 
-/** A handle read through a source of Node's, by ops that wait for it to be readable. */
+/** Stream-readable handle backed by a Node `ByteSource` whose operations wait for read readiness. */
 sealed trait StreamReadable extends NodeReadable, WaitableHandle {
   private[node] def source: ByteSource
 }
 
-/** A handle written through a sink of Node's, by ops that wait for it to be writable. */
+/** Stream-writable handle backed by a Node `ByteSink` whose operations wait for write readiness. */
 sealed trait StreamWritable extends NodeWritable, WaitableHandle {
   private[node] def sink: ByteSink
 }
 
-/** A handle over a stream: one op waiting in each direction, which the stream wakes. The stream tells the handle,
-  * through the one function the handle gives it as it is made, and the handle its waiter: an op that waits is a
-  * reference held here, and costs Node nothing.
+/** Base handle for a stream supporting one waiting operation per direction. Installs a single readiness callback on the
+  * underlying `ByteSource`/`ByteSink` at construction time so registering a waiting operation requires no Node listener
+  * allocations.
   */
 sealed abstract class StreamHandle(kind: String, owner: HandleOwner, reads: ByteSource | Null, writes: ByteSink | Null)
     extends NodeHandle(kind, owner)
@@ -64,7 +64,7 @@ sealed abstract class StreamHandle(kind: String, owner: HandleOwner, reads: Byte
   override protected def listen(read: Boolean, on: Boolean): Unit =
     if read && reads != null then reads.listening(on)
 
-  /** Closes the read side, then the write side if it is another object; done once both are. */
+  /** Closes the read side and (if distinct) the write side, completing once both finish closing. */
   protected def closeObject(): Boolean = {
     val done = () => completeClose()
     if reads != null then reads.close(done)
@@ -72,18 +72,18 @@ sealed abstract class StreamHandle(kind: String, owner: HandleOwner, reads: Byte
   }
 }
 
-/** A stream's read end with no write end: a FIFO's. */
+/** Read-only stream handle (such as a FIFO's read end). */
 final class ReadEnd private[node] (kind: String, owner: HandleOwner, private[node] val source: ByteSource)
     extends StreamHandle(kind, owner, source, null)
     with StreamReadable
 
-/** A stream's write end with no read end: a FIFO's. */
+/** Write-only stream handle (such as a FIFO's write end). */
 final class WriteEnd private[node] (kind: String, owner: HandleOwner, private[node] val sink: ByteSink)
     extends StreamHandle(kind, owner, null, sink)
     with StreamWritable
 
-/** A connected stream socket, IP or Unix, with its addresses as they were when it connected: Node forgets them once the
-  * socket has ended.
+/** Connected IP or Unix stream socket handle. Snapshots local and remote addresses on creation because Node clears them
+  * once the socket ends.
   */
 final class ConnectionHandle private (
     owner: HandleOwner,
@@ -135,7 +135,7 @@ final class ConnectionHandle private (
 
 private[node] object ConnectionHandle {
 
-  /** The connection `socket` is, an IP one. */
+  /** Wraps a connected Node IP `net.Socket` in a `ConnectionHandle`. */
   def ip(socket: js.Dynamic, noDelay: Boolean, owner: HandleOwner): ConnectionHandle =
     new ConnectionHandle(
       owner,
@@ -147,7 +147,7 @@ private[node] object ConnectionHandle {
       noDelay
     )
 
-  /** The connection `socket` is, a Unix one: Node does not tell its names, so they are those the backend knows. */
+  /** Wraps a connected Node Unix `net.Socket` with caller-supplied `local`/`peer` paths (Node does not expose them). */
   def unix(socket: js.Dynamic, local: UnixAddress, peer: UnixAddress, owner: HandleOwner): ConnectionHandle =
     new ConnectionHandle(
       owner,
@@ -160,9 +160,8 @@ private[node] object ConnectionHandle {
     )
 }
 
-/** A listening stream socket, IP or Unix. Node accepts the connections that come as they come, so those no accept has
-  * taken yet wait here, as they would in the system's queue, at most `Backlog` of them, the rest refused; the accepts
-  * waiting take them in the order they came.
+/** Listening IP or Unix stream socket handle. Because Node pushes incoming connections eagerly, unaccepted connections
+  * are buffered here up to `Backlog` (excess connections are destroyed) and handed to waiting accepts in FIFO order.
   */
 final class ListenerHandle private[node] (
     owner: HandleOwner,
@@ -174,7 +173,7 @@ final class ListenerHandle private[node] (
     with WaitableHandle {
   private val arrived = scala.collection.mutable.ArrayDeque.empty[ConnectionHandle]
 
-  /** Accepts take turns: each takes whole connections. */
+  /** Concurrent accepts queue in FIFO order. */
   override protected def queuesWaiters(read: Boolean): Boolean = true
   private val noDelay = options.get(SocketOption.NoDelay) != false
   private var failed: IOException | Null = null
@@ -196,8 +195,8 @@ final class ListenerHandle private[node] (
           socket.destroy(): Unit
       }
 
-  /** A failure of the listener itself, as when the process has no descriptor left: the accept waiting fails with it, or
-    * else the next, once.
+  /** Handles listener-level errors (e.g., `EMFILE`), failing the current waiting accept or storing it once for the next
+    * accept.
     */
   private val errored: js.Function1[js.Dynamic, Unit] = failure => {
     failed = NodeErr.io(failure)
@@ -210,8 +209,8 @@ final class ListenerHandle private[node] (
   private[node] def kind: SocketOption.Kind =
     if unix then SocketOption.Kind.UnixListener else SocketOption.Kind.Listener
 
-  /** At most `max` of the connections that have arrived, in order, still the listener's until `dropArrived`; null if
-    * there is none. Fails, once, with a failure of the listener's own.
+  /** Peeks up to `max` buffered incoming connections in arrival order (retained until `dropArrived`), or returns `null`
+    * if none are buffered. Throws any stored listener error once.
     */
   private[node] def peekArrived(max: Int): Array[ConnectionHandle] | Null =
     if arrived.isEmpty then {
@@ -229,14 +228,14 @@ final class ListenerHandle private[node] (
       taken
     }
 
-  /** The first `count` connections that arrived have been accepted. */
+  /** Removes the first `count` buffered connections after they have been accepted. */
   private[node] def dropArrived(count: Int): Unit = arrived.remove(0, count)
 
-  /** What closing does to the listener's path, for a Unix one: set by its opener. */
+  /** Close hook installed by the opener (used by Unix listeners to unlink their socket path). */
   private[node] var closing: (() => Unit) => Unit = close => close()
 
-  /** The connections no accept took are closed with the listener, as the system closes those in its queue; one Node
-    * hands over after this is closed as it comes.
+  /** Destroys all buffered unaccepted connections and closes the listener; any late connection events are destroyed on
+    * arrival.
     */
   protected def closeObject(): Boolean = {
     shut = true
@@ -251,18 +250,17 @@ private[node] object ListenerHandle {
   inline val Backlog = 511
 }
 
-/** An IP datagram socket, a `dgram.Socket` of Node's: bound, or connected to one peer.
+/** IP datagram socket handle wrapping a Node `dgram.Socket` (bound or connected).
   *
-  * Node takes every packet from the system as it arrives and hands it over at once, to whoever listens, so the packets
-  * no receive has taken wait here, as they would in the socket's receive buffer, and no more of them than it holds
-  * (`SO_RCVBUF`, as Node reports it): one that arrives when they fill it is dropped, as the system drops it. The
-  * receives waiting take them in the order they came.
+  * Because Node delivers incoming datagrams eagerly via `"message"` events, unreceived packets are buffered here up to
+  * the socket's receive buffer size (`SO_RCVBUF`; excess packets are dropped) and served to waiting receives in FIFO
+  * order.
   */
 sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: js.Dynamic, v6: Boolean)
     extends NodeHandle(name, owner)
     with WaitableHandle {
 
-  /** Receives take turns: each takes a whole packet. */
+  /** Concurrent receives queue in FIFO order. */
   override protected def queuesWaiters(read: Boolean): Boolean = true
 
   private[node] val local: IpSocketAddress = {
@@ -278,7 +276,7 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
     try socket.getRecvBufferSize().asInstanceOf[Int]
     catch case _: js.JavaScriptException => DatagramHandle.DefaultCapacity
 
-  /** Kept unless the socket's buffer is full, when it is dropped; then the receives waiting are told. */
+  /** Buffers an arriving packet unless capacity is exceeded (dropping it if full), then notifies waiting receives. */
   private val arrived: js.Function2[Uint8Array, js.Dynamic, Unit] = (message, sender) => {
     val packet = new DatagramHandle.Packet(message, sender)
     if held + packet.cost <= capacity then {
@@ -288,10 +286,8 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
     }
   }
 
-  /** A failure Node reports of the socket itself. It fails the receive waiting, or else the next op, once, as the
-    * system reports it once. On a connected socket that may be its peer refusing a packet; on one that is not, no
-    * packet's fate fails anything (`IpDatagrams.send`), so what the network says of one, where a system passes it on,
-    * is dropped.
+  /** Handles socket `"error"` events, failing the waiting receive or storing it once for the next operation. On
+    * unconnected sockets, per-packet ICMP/network errors (`PacketFates`) are ignored per `IpDatagrams.send`.
     */
   private val errored: js.Function1[js.Dynamic, Unit] = failure => {
     val code: Any = if NodeErr.failed(failure) then failure.code else null
@@ -307,7 +303,7 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
 
   private[node] def kind: SocketOption.Kind
 
-  /** Throws a failure of the socket's own that no op has had yet. */
+  /** Consumes and throws any pending socket-level error once. */
   private[node] def takeFailure(): Unit = {
     val failure = failed
     if failure != null then {
@@ -316,25 +312,27 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
     }
   }
 
-  /** The next packet, still the socket's until `dropPacket`; null if there is none. */
+  /** Peeks the next buffered packet (retained until `dropPacket`), or returns `null` if empty. */
   private[node] def peekPacket(): DatagramHandle.Packet | Null =
     if packets.isEmpty then {
       takeFailure()
       null
     } else packets.head
 
-  /** The next packet has been received. */
+  /** Removes the head buffered packet and updates the buffered byte count. */
   private[node] def dropPacket(): Unit = held -= packets.removeHead().cost
 
-  /** Hands `packet` to Node to send, to `to`, or to the peer if null: `sent` is called once Node has. */
+  /** Sends `packet` via Node's `socket.send` to `to` (or to the connected peer if `null`), invoking `sent` on
+    * completion.
+    */
   private[node] def send(packet: Uint8Array, to: IpSocketAddress | Null, sent: js.Function1[js.Dynamic, Unit]): Unit =
     NodeErr.guard {
       if to == null then socket.send(packet, sent)
       else socket.send(packet, to.port, hostOf(to.address), sent)
     }: Unit
 
-  /** Sends the bytes of `bufs`, left as they are, as one packet: as `send`. One buffer whose memory JavaScript has is
-    * copied and sent in one call.
+  /** Sends the remaining bytes of `bufs` as one packet without advancing buffer positions; fast-paths a single
+    * JS-accessible buffer in one copy/call.
     */
   private[node] def sendFrom(
       bufs: Array[ByteBuffer],
@@ -374,7 +372,7 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
   private var lastSenderPort: Any = null
   private var lastSender: IpSocketAddress | Null = null
 
-  /** The sender of `packet`, as Node reports it. */
+  /** Decodes the sender `IpSocketAddress` from `packet.sender`. */
   private[node] def senderOf(packet: DatagramHandle.Packet): IpSocketAddress = {
     val text: Any = packet.sender.address
     val port: Any = packet.sender.port
@@ -411,17 +409,19 @@ sealed abstract class DatagramHandle(name: String, owner: HandleOwner, socket: j
 
 private[node] object DatagramHandle {
 
-  /** What the packets waiting may hold where Node does not tell the socket's receive buffer. */
+  /** Fallback buffered-packet byte cap when Node does not report `SO_RCVBUF`. */
   inline val DefaultCapacity = 262144
 
-  /** A packet Node handed over, with its sender as Node reports it. */
+  /** Buffered datagram payload and raw Node sender info. */
   final class Packet(val bytes: Uint8Array, val sender: js.Dynamic) {
 
-    /** What the packet takes of the socket's buffer: its bytes, and something for itself, so that empty ones count. */
+    /** Accounted buffer footprint (payload length plus 64-byte overhead so empty datagrams still count toward
+      * capacity).
+      */
     def cost: Int = bytes.length + 64
   }
 
-  /** The failures that are the network's word on a packet sent, not the socket's own. */
+  /** Error codes representing per-packet network failures ignored on unconnected datagram sockets. */
   val PacketFates: Set[Any] = Set("ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "EHOSTDOWN")
 }
 
@@ -439,9 +439,9 @@ final class ConnectedDatagramHandle private[node] (
   private[node] def kind: SocketOption.Kind = SocketOption.Kind.ConnectedDatagram
 }
 
-/** A regular file, by its descriptor, read and written with Node's `fs` calls, which run on Node's own threads and call
-  * back: as a stream at the position the handle carries, one read and one write at a time, or at offsets. A call is
-  * work claimed on the handle, so a close waits for it, and the descriptor is never another file's under a call.
+/** Regular file handle wrapping a numeric fd accessed via Node's asynchronous `fs` callbacks. Supports both positional
+  * I/O and stream-mode I/O (at `position`, one read and one write at a time). In-flight calls hold a work claim so
+  * close waits for them and the fd cannot be reused underneath an active call.
   */
 final class FileHandle private[node] (
     owner: HandleOwner,
@@ -452,12 +452,12 @@ final class FileHandle private[node] (
     with NodeReadable
     with NodeWritable {
 
-  /** Where the handle's stream reads, or writes, next. */
+  /** Current offset for stream-mode reads and writes. */
   private[node] var position = 0L
   private var reading = false
   private var writing = false
 
-  /** Begins a stream read, or write, of `op`: refused while another is under way. */
+  /** Marks a stream read (`read = true`) or write (`read = false`) as active, rejecting a second concurrent one. */
   private[node] def beginStream(read: Boolean, op: AnyRef): Unit = {
     if (if read then reading else writing) then
       throw new IllegalArgumentException(

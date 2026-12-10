@@ -8,8 +8,8 @@ import gears.async.io.testkit.IpStreamFixture
 import java.io.IOException
 import scala.scalajs.js
 
-/** Checks of this backend's own edges, beyond the contracts: what it does when an op is refused as it starts or as what
-  * it waited for comes, where Node has already handed the backend something that must not then be lost.
+/** Edge-case tests specific to the Node.js backend, verifying that eagerly buffered connections/packets are not lost
+  * when an operation fails on entry or upon readiness.
   */
 class NodeEdgeSuite extends IpStreamFixture with NodeSuite {
   val backend: NodeBackend.type = NodeBackend
@@ -68,7 +68,7 @@ class NodeEdgeSuite extends IpStreamFixture with NodeSuite {
 
 }
 
-/** Addresses as text, to and from what Node takes and reports. */
+/** Tests IPv4/IPv6 address formatting and parsing in `Addresses`. */
 class NodeAddressSuite extends munit.FunSuite {
   private def v6(groups: Int*)(scope: Int = 0): IpAddress =
     IpAddress.ipv6(groups(0), groups(1), groups(2), groups(3), groups(4), groups(5), groups(6), groups(7), scope)

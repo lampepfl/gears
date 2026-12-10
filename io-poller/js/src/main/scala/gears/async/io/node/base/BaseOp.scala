@@ -8,28 +8,25 @@ import gears.async.io.shareable.WorkpoolScheduler
 import java.util.concurrent.TimeoutException
 import scala.util.Failure
 
-/** An op of this backend, as the shared layer has ops (`AbstractTimerHeapOp`): how it is entered and left, claimed and
-  * settled, limited in time and cancelled are the same as on every platform. Its timers are kept on the backend's one
-  * event source.
+/** Base operation for the Node.js backend, reusing `AbstractTimerHeapOp` for entry/exit, claiming, settlement,
+  * timeouts, and cancellation, with timers registered on `NodeSource`.
   */
 trait BaseOp extends shareable.BackendOp[NodeSource.type] {
   final def _holdTimer(source: NodeSource.type): Unit = source.addTimer(this)
 
-  /** Whether this performance suspended its performer, and so left the event loop a turn. */
+  /** Returns whether the last submission suspended its performer (yielding a turn to Node's event loop). */
   def suspendedPerformer: Boolean
 }
 
-/** What is Node's own among ops: one whose work is a call of the event loop's that calls back, where on a platform with
-  * threads it would be done on another thread (`WorkOffThread`). The op is settled from the callback, with the shared
-  * layer's claim for work done elsewhere.
+/** Base state for callback-driven Node.js operations (the single-threaded counterpart to `WorkOffThread`).
   *
-  * Until the callback, the op either only waits, and a cancel or its time limit settles it at once, or it has been
-  * claimed for the call (`claimForCall`), which Node cannot take back: what comes for it meanwhile is kept, for the
-  * callback to decide on (`interruptedBy`).
+  * Until Node invokes its callback, an operation either waits unclaimed (so cancellation or timeout settles it
+  * immediately) or is claimed via `claimForCall` for an uncancellable Node call (recording any intervening cancellation
+  * or timeout in `interruptedBy` for the callback to handle).
   */
 trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, BaseOp {
 
-  /** Whether the op is claimed for a call under way. */
+  /** Whether this operation is currently claimed for an in-flight Node callback call. */
   private var calling = false
 
   override protected def reset(): Unit = {
@@ -37,18 +34,18 @@ trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, 
     super.reset()
   }
 
-  /** Whether the op is being performed and has no outcome yet. */
+  /** Returns `true` if this operation is still active and unsettled. */
   protected final def pending: Boolean = !settled
 
-  /** Claims the op for work the event loop cannot take back, from its performer. */
+  /** Claims the operation on the performer's behalf for an uncancellable Node callback call. */
   protected final def claimForCall(): Unit = {
     if !claimAtWork() then throw new IllegalStateException(s"$this is not waiting")
     calling = true
     expose()
   }
 
-  /** Settles the op with its work's outcome, a failure or null for none, if it is still being performed: from the call
-    * it was claimed for, or, for one that only waited, if nothing else has settled it first.
+  /** Settles this operation with `failure` (or success if `null`), either completing a `claimForCall` claim or claiming
+    * an unclaimed waiting operation if not already settled.
     */
   protected final def complete(failure: Throwable | Null): Unit = {
     val outcome = if failure == null then WorkpoolScheduler.SuccessUnit else Failure(failure)
@@ -58,15 +55,15 @@ trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, 
     } else if !settled && claimAtWork() then completeFromWork(outcome)
   }
 
-  /** The call the op was claimed for was not made after all: it is settled with why. */
+  /** Releases a `claimForCall` claim and fails the operation with `failure` if starting the Node call threw. */
   protected final def abandonCall(failure: Throwable): Unit =
     if calling then {
       calling = false
       completeFromWork(Failure(failure))
     }
 
-  /** What came for the op while its work was being done and could not stop it, a cancel or its time limit; null if
-    * nothing did. Whoever does the work decides what it means for the outcome.
+  /** Returns the cancellation or timeout exception that arrived while an uncancellable call was in flight, or `null`
+    * if none arrived.
     */
   protected final def interruptedBy: Throwable | Null =
     if cancelledDuringWork then new GearsCancellationException()
@@ -78,35 +75,33 @@ trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, 
   override def toString: String = getClass.getSimpleName
 }
 
-/** An op performed once: performed again, or by a second performer at once, it is refused. */
+/** Single-use Node callback operation (rejects concurrent or repeated performances). */
 abstract class SingleUseOp extends shareable.SingleUseAbstractTimerHeapOp, CallState
 
-/** An op that may be performed again once its performance has ended, by one performer at a time. */
+/** Repeatable Node callback operation (one concurrent performer at a time). */
 abstract class RepeatableOp extends shareable.RepeatableAbstractTimerHeapOp, CallState
 
-/** An op whose work is a call of the event loop's that calls back: it waits for that, on a handle or to open one. Mixed
-  * into an op that is performed once, or one that is repeatable.
+/** Mixin for operations whose work is an asynchronous Node callback call, mixed into `SingleUseOp` or
+  * `RepeatableOp`.
   */
 trait CallOp extends CallState {
 
-  /** Makes the call. A failure thrown is the op's. */
+  /** Starts the asynchronous Node call; any thrown exception fails the operation. */
   protected def call(): Unit
 
-  /** Called once the performance is over, however it ended: undoes what a call that was abandoned left behind. */
+  /** Cleanup hook run when the submission finishes (whether succeeded, failed, timed out, or cancelled). */
   protected def finish(): Unit = ()
 
-  /** The owner of the handles of the run performing the op: what a handle the op opens, in a callback long after, is
-    * made with.
-    */
+  /** The performing run's `HandleOwner`, captured on entry so callbacks can assign it to newly opened handles. */
   protected final def runOwner: shareable.HandleOwner = performedFor.nn
 
   private var performedFor: shareable.HandleOwner | Null = null
 
-  /** Called as the op begins to be performed, before its call: refuses what is not this run's. */
+  /** Validation hook called on entry before `call()` (e.g., to verify handle ownership). */
   protected def admit(owner: shareable.HandleOwner): Unit = ()
 
-  /** Makes the call and waits for it, the op's time limit running. A call that throws once the op was claimed for it
-    * was never made: the op is settled with what it threw, so that nothing is left claimed.
+  /** Initiates `call()` and parks until settled (registering any timeout on `source`). If `call()` throws after
+    * claiming the operation, calls `abandonCall` so the claim is released cleanly.
     */
   final def performCall(source: NodeSource.type)(using Async): Unit =
     try {
@@ -126,22 +121,24 @@ trait CallOp extends CallState {
       parkUntilSettled()
     } finally finish()
 
-  /** The kind of op that is Node's own, beside the shared layer's (`BackendOp`). */
+  /** Dispatches execution of this callback-based Node operation via `performCall`. */
   final def performOn(performer: shareable.OpPerformer[NodeSource.type] & NodeSource.type)(using Async): Unit =
     performCall(performer)
 }
 
-/** A call on a handle that the event loop cannot take back, a file's read or a datagram's send: the handle's work is
-  * claimed until it calls back, so that a close waits for it, and so is the op, so that a cancel or a time limit that
-  * comes meanwhile is kept for the callback to decide on.
+/** Mixin for uncancellable callback calls on an existing handle (e.g., file I/O or datagram send). Holds both a handle
+  * work claim (so close waits for the callback) and an operation claim (so cancellation/timeout is deferred until the
+  * callback runs).
   */
 trait HandleCall[H <: BaseHandle] extends CallOp {
   protected def handle: H
 
-  /** A handle is its run's. */
+  /** Verifies that `handle` belongs to `owner`. */
   override protected def admit(owner: shareable.HandleOwner): Unit = owner.check(handle)
 
-  /** Claims the handle's work and the op, and makes the call with `body`; if that throws, nothing was begun. */
+  /** Claims work on `handle` and claims this operation before running `body`; rolls back both claims if `body`
+    * throws.
+    */
   protected final def calling(body: => Unit): Unit = {
     handle.claimWork()
     try {
@@ -154,8 +151,8 @@ trait HandleCall[H <: BaseHandle] extends CallOp {
     }
   }
 
-  /** The call has called back: releases the handle's work, and gives what the op fails with if the call's outcome is to
-    * be dropped, what came for the op meanwhile or its handle's close; null if the outcome stands.
+  /** Called when Node invokes the callback: releases the handle work claim and returns any intervening cancellation,
+    * timeout, or handle-close exception (or `null` if the operation's outcome should stand).
     */
   protected final def returned(): Throwable | Null = {
     handle.releaseWork()
@@ -164,9 +161,8 @@ trait HandleCall[H <: BaseHandle] extends CallOp {
   }
 }
 
-/** An op that does its work when its handle is ready for it: the shared layer's (`ReadyWaiting`), which tries it at
-  * once and, if the handle was not ready, has it wait as the handle's waiter until the handle reports that it is. What
-  * its attempt does is its subclass's, over what Node has handed the handle.
+/** Base class for readiness-driven Node operations (extending `shareable.AbstractReadinessOp`): tries work immediately
+  * and waits on `handle` until Node delivers readiness if blocked.
   */
 abstract class AbstractReadinessOp[H <: WaitableHandle](protected val handle: H)
     extends shareable.AbstractReadinessOp[H](handle),
