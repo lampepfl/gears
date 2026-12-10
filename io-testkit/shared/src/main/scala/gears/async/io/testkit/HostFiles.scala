@@ -1,47 +1,46 @@
 package gears.async.io
 package testkit
 
-/** A path on the host, as text: what `FileSystemFixture.withTempDir` gives a check, which names the files in it with
-  * `resolve`. Its own type, not `java.nio.file.Path`, which Scala.js has not.
+/** Lightweight wrapper around a host filesystem path string (used by `FileSystemFixture.withTempDir` instead of
+  * `java.nio.file.Path`, which is unavailable on Scala.js).
   */
 final class HostPath(path: String) {
 
-  /** The path of `name` in this directory. */
+  /** Resolves child `name` under this directory path. */
   def resolve(name: String): HostPath = new HostPath(s"$path/$name")
 
   override def toString: String = path
 }
 
-/** The host's file system, as the checks and the demos set it up and look at it, outside the backend under test: each
-  * platform's own, `java.nio.file` on the JVM and Scala Native and Node's `fs` on Scala.js. Every call blocks, and
-  * fails with an `IOException`.
+/** Synchronous host filesystem helpers used by tests and demos outside the backend under test (`java.nio.file` on
+  * JVM/Scala Native, Node's `fs` on Scala.js). All operations are blocking and throw `IOException` on failure.
   */
 object HostFiles {
 
-  /** A new, empty directory for temporary files. */
+  /** Creates and returns a new empty temporary directory with the given `prefix`. */
   def createTempDirectory(prefix: String): HostPath = new HostPath(PlatformFiles.createTempDirectory(prefix))
 
-  /** Deletes the directory `dir` with the files in it, if it is there. */
+  /** Recursively deletes `dir` and its contents if it exists. */
   def deleteDirectory(dir: HostPath): Unit = PlatformFiles.deleteDirectory(dir.toString)
 
-  /** Writes `bytes` as the whole of the file at `path`, creating it if it is not there. */
+  /** Creates or overwrites `path` with `bytes`. */
   def write(path: HostPath, bytes: Array[Byte]): Unit = PlatformFiles.write(path.toString, bytes)
 
-  /** The whole of the file at `path`, as UTF-8. */
+  /** Reads the entire file at `path` as UTF-8 text. */
   def readString(path: HostPath): String = PlatformFiles.readString(path.toString)
 
-  /** Whether there is a file of any kind at `path`. */
+  /** Returns `true` if any filesystem entry exists at `path`. */
   def exists(path: HostPath): Boolean = PlatformFiles.exists(path.toString)
 
-  /** Whether there is a file of any kind at `path`. */
+  /** Returns `true` if any filesystem entry exists at `path`. */
   def exists(path: String): Boolean = PlatformFiles.exists(path)
 
-  /** Deletes the file at `path`, if it is there. */
+  /** Deletes the file at `path` if it exists. */
   def deleteIfExists(path: String): Unit = PlatformFiles.deleteIfExists(path)
 
-  /** Makes a FIFO at `path` with the host's `mkfifo`, returning its exit status. */
+  /** Creates a FIFO at `path` using the host's `mkfifo` command and returns its exit code. */
   def mkfifo(path: HostPath): Int = PlatformFiles.mkfifo(path.toString)
 
-  /** The loopback interface's MTU, or -1 if the platform does not tell it. */
+  /** Returns the loopback interface MTU, or `-1` if unavailable on this platform. */
   def loopbackMtu: Int = PlatformFiles.loopbackMtu
 }
