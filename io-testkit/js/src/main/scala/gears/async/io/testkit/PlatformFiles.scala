@@ -1,13 +1,15 @@
 package gears.async.io
 package testkit
 
+import gears.io.testkit.BlockingIO
+
 import java.io.IOException
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSImport
 import scala.scalajs.js.typedarray.Int8Array
 
-/** The host's file system on Scala.js: Node's `fs`, by its synchronous calls. */
-private[testkit] object PlatformFiles {
+/** Access the host file-system via portable blocking API's */
+private[testkit] object PlatformFiles extends BlockingIO {
   @js.native
   @JSImport("node:fs", JSImport.Namespace)
   private object fs extends js.Object {
@@ -30,7 +32,7 @@ private[testkit] object PlatformFiles {
     def spawnSync(command: String, args: js.Array[String]): js.Dynamic = js.native
   }
 
-  /** Runs a call of Node's, whose failures are JavaScript errors, as one that fails with an `IOException`. */
+  /** unwraps a thrown Javascript exception and rethrows as `IOException`. */
   private def io[T](body: => T): T =
     try body
     catch case js.JavaScriptException(error) => throw new IOException(String.valueOf(error))
