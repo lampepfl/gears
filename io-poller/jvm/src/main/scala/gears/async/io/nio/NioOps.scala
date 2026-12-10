@@ -80,8 +80,8 @@ sealed trait NioByteStreams extends ByteStreams { self: NioInterface & NioHandle
       case _ => throw new IllegalArgumentException("A pooled read takes a pool of this backend's (Backend.pool)")
 }
 
-/** Socket options: those the JDK has for each kind of socket, changed at any time but `ReusePort`, which is set before
-  * the socket binds.
+/** Socket option operations supported by JDK channels; options can be changed at any time except `ReusePort`, which
+  * must be set before binding.
   */
 sealed trait NioSocketOptionOps extends SocketOptionOps { self: NioInterface & NioHandles =>
   override def supports(option: SocketOption[?], kind: SocketOption.Kind): Boolean =
@@ -102,7 +102,9 @@ sealed trait NioSocketOptionOps extends SocketOptionOps { self: NioInterface & N
     }
   }
 
-  /** Runs `body` on `handle`, an open socket that `option` applies to; else an `IllegalArgumentException`. */
+  /** Validates that `handle` is a socket supporting `option`, then runs `body`; otherwise throws
+    * `IllegalArgumentException`.
+    */
   private def onSocket[A](handle: NioHandle, option: SocketOption[?])(body: NioSocket => A): A = handle match
     case socket: NioSocket =>
       socket.claimWork()

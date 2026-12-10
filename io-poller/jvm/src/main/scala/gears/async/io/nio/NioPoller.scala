@@ -11,29 +11,28 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.util.function.Consumer
 
-/** A worker's event source on the JVM: a selector, which says when the channels registered with it are ready.
+/** JVM worker event source backed by a JDK `Selector`.
   *
-  * A selector reports a channel for as long as it is ready, where the handles expect to be told once each time one
-  * becomes ready (see `HandleReadiness`). So a channel's interest in a direction is set when an op begins to wait for
-  * it (`arm`), and taken off again by the first report that finds no op waiting: a channel whose waiters keep up with
-  * it stays registered, and costs no call between one wait and the next, while one that is ready with nobody waiting is
-  * reported once, not for ever.
+  * Because `Selector` is level-triggered while `HandleReadiness` expects edge-like notifications, a direction's
+  * interest bit is enabled when an operation begins waiting (`arm`) and cleared on the first report that finds no
+  * waiter. Active channels stay armed without extra syscalls between waits, while idle ready channels fire at most once
+  * instead of spinning forever.
   *
-  * Unlike a worker's own thread on Scala Native, the threads that perform ops here are not the worker's: every method
-  * but `waitForDeadline` may be called from any thread.
+  * Because operations may be performed from threads other than this worker's thread, every method except
+  * `waitForDeadline` is thread-safe.
   */
 trait NioPoller extends PoolSource {
 
-  /** Its timers include every op of this backend's: the worker it is part of takes its pool's ops. */
+  /** Timer type including all NIO backend operations. */
   type Timer >: NioOp <: TimerOp
 
-  /** It listens for the handles that have a channel a selector takes, which a file's is not. */
+  /** Selectable channel handle type (excludes non-selectable handles like files). */
   type Handle = NioChannelHandle
 
   private val selector = Selector.open()
 
-  /** The worker's heap of timers is guarded by a lock (see `TimerHeapImpl.claimHeap`): timers are put there from the
-    * futures' threads as a matter of course, and a virtual thread that waits for a lock leaves its carrier.
+  /** Lock guarding the timer heap (see `BinaryTimerHeap.claimHeap`). Uses `ReentrantLock` because virtual threads
+    * routinely register timers from their own threads and unmount cleanly when contending on a `ReentrantLock`.
     */
   private val heapLock = new java.util.concurrent.locks.ReentrantLock()
 
@@ -41,12 +40,14 @@ trait NioPoller extends PoolSource {
 
   protected final def releaseHeap(): Unit = heapLock.unlock()
 
-  /** Guards the first registration of a channel here: a second `register` would reset the interest of the first. */
+  /** Guards initial channel registration so concurrent `register` calls cannot overwrite existing interest ops. */
   private val registering = new Object
 
   @volatile private var closed = false
 
-  /** Registers the handle's channel here, with no interest yet: `arm` sets it, as each op begins to wait. */
+  /** Registers `handle`'s channel with this selector using zero interest ops; `arm` enables interest when an operation
+    * waits.
+    */
   override def startListening(handle: NioChannelHandle, read: Boolean): Unit =
     registering.synchronized {
       if handle.channel.keyFor(selector) == null then
@@ -54,8 +55,8 @@ trait NioPoller extends PoolSource {
         handle.channel.register(selector, 0, handle): Unit
     }
 
-  /** An op has begun to wait for `handle`, which this listens for: the selector is to report it, and is woken if it was
-    * not already to, as a selection under way does not see the change.
+  /** Enables interest ops for `handle` in the given direction and wakes the selector if the interest bit was newly
+    * added (an in-progress `select` does not otherwise observe the change).
     */
   private[nio] def arm(handle: NioChannelHandle, read: Boolean): Unit = {
     val key = handle.channel.keyFor(selector)
@@ -66,7 +67,8 @@ trait NioPoller extends PoolSource {
       catch case _: CancelledKeyException => ()
   }
 
-  /** The interest is taken off; the key stays, for the next time this listens for the handle, until the handle closes.
+  /** Clears the interest bit for the given direction while keeping the `SelectionKey` registered until the handle
+    * closes.
     */
   override def stopListening(handle: NioChannelHandle, read: Boolean): Unit = {
     val key = handle.channel.keyFor(selector)
@@ -75,11 +77,11 @@ trait NioPoller extends PoolSource {
       catch case _: CancelledKeyException => ()
   }
 
-  /** The handles whose channels have been closed, and whose keys this selector has yet to take out. */
+  /** Queue of closed handles whose cancelled `SelectionKey`s have not yet been flushed from this selector. */
   private val closing = new java.util.concurrent.ConcurrentLinkedQueue[NioChannelHandle]
 
-  /** `handle`'s channel has been closed: this takes its key out of the selector, on its own thread, as it next looks,
-    * and tells the handle (`releasedBy`). A poller that has closed has no key of it left.
+  /** Schedules flushing of a closed `handle`'s key on this poller's thread and notifies `handle.releasedBy`. Completes
+    * immediately if this poller is already closed.
     */
   private[nio] def release(handle: NioChannelHandle): Unit = {
     closing.add(handle)
@@ -93,10 +95,9 @@ trait NioPoller extends PoolSource {
       handle = closing.poll()
   }
 
-  /** Those closed by now have their keys taken out by a selection, which waits for nothing: whether there were any.
-    * That selection takes with it any wake-up sent so far, whatever it was sent for, and cannot say that it did. So a
-    * worker that has made one does not go on to wait in the same turn (see `waitForDeadline`): it looks again at all it
-    * may have been woken for, a handle closed meanwhile among it.
+  /** Flushes cancelled keys for pending closed handles via a non-blocking `selectNow`, returning `true` if any were
+    * pending. Because `selectNow` consumes any pending selector wakeup without indicating why it was sent, callers must
+    * not sleep immediately afterward (see `waitForDeadline`) and must re-check tasks, timers, and newly closed handles.
     */
   private def finishCloses(): Boolean =
     if closing.isEmpty() then false
@@ -122,8 +123,8 @@ trait NioPoller extends PoolSource {
     if (ready & NioPoller.WriteBits) != 0 then report(handle, key, read = false)
   }
 
-  /** The handle is ready: its waiters do their work. If none waited as this began, the interest is taken off, and put
-    * back if one has come to wait since, which may have found it set, and so not have woken the selector.
+  /** Dispatches readiness for `handle` in the given direction. If no waiter was present, clears the interest bit and
+    * re-arms it if a new waiter arrived concurrently (which may have seen the bit set and skipped waking the selector).
     */
   private def report(handle: NioChannelHandle, key: SelectionKey, read: Boolean): Unit = {
     val readiness = handle.readiness(read)
@@ -143,8 +144,8 @@ trait NioPoller extends PoolSource {
       try selector.wakeup(): Unit
       catch case _: ClosedSelectorException => ()
 
-  /** A selector that fails is given up, and its owner told (`pollerFailed`), once: the worker goes on firing its timers
-    * and running what it is given, so that the program can unwind, and no handle is reported ready.
+  /** Abandons the failed selector and notifies the owner via `pollerFailed` (once). The worker keeps running tasks and
+    * timers so the program can unwind, without reporting further handle readiness.
     */
   private def selectFailed(failure: Throwable): Unit = giveUp(new IOException(s"selector $id gave up", failure))
 
@@ -169,7 +170,7 @@ trait NioPoller extends PoolSource {
         case failure: ClosedSelectorException => if !closed then selectFailed(failure)
   }
 
-  /** Closing the selector takes every key out of it, which finishes the closes still waiting for that. */
+  /** Closes the selector, removing all keys and completing any pending handle closes. */
   override def close(): Unit = {
     closed = true
     try selector.close()

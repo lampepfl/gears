@@ -24,20 +24,20 @@ import java.nio.channels.SocketChannel
 
 sealed trait NioHandle extends BaseHandle
 
-/** A handle read as a stream, from `reads`. */
+/** Stream-readable NIO handle exposing its `ScatteringByteChannel`. */
 sealed trait NioReadable extends NioHandle, BaseReadableHandle:
   def reads: ScatteringByteChannel
 
-/** A handle written as a stream, to `writes`. */
+/** Stream-writable NIO handle exposing its `GatheringByteChannel`. */
 sealed trait NioWritable extends NioHandle, BaseWritableHandle:
   def writes: GatheringByteChannel
 
-/** A stream that is waited for on a selector: a pipe's end or a connection, not a file. */
+/** Selectable stream handle (a pipe end or socket connection, not a file). */
 private[nio] type NioChannelReadable = NioReadable & NioChannelHandle
 private[nio] type NioChannelWritable = NioWritable & NioChannelHandle
 
-/** A handle over a channel a selector can watch, which is made non-blocking here: every op on it is tried, and waits
-  * for a worker's selector to report the channel ready if it could not be done.
+/** Base handle wrapping a non-blocking `SelectableChannel` monitored by a worker's `Selector`. Operations are attempted
+  * immediately and wait for selector readiness if they would block.
   */
 abstract class NioChannelHandle(val channel: SelectableChannel, owner: HandleOwner)
     extends AbstractBaseHandle(owner),
@@ -46,20 +46,22 @@ abstract class NioChannelHandle(val channel: SelectableChannel, owner: HandleOwn
   type Source = NioPoller
   channel.configureBlocking(false)
 
-  /** What a selector is asked to report for ops that wait to read, or to write. */
+  /** Returns the `SelectionKey` interest op for read (`read = true`) or write (`read = false`) waiters. */
   private[nio] def interest(read: Boolean): Int
 
-  /** The pollers the channel was ever registered with, each of which has a key of it: a close is finished by them. Only
-    * an op with the handle's work claimed registers it, which a close waits for, so none is added once one has begun.
+  /** Set of pollers this channel has been registered with; each holds a `SelectionKey` that must be cancelled and
+    * flushed before closing completes. Because registration only occurs under a handle work claim (which close waits
+    * for), no new pollers can be added once closing begins.
     */
   private val pollers = java.util.concurrent.ConcurrentHashMap.newKeySet[NioPoller]()
 
   private[nio] def registeredWith(poller: NioPoller): Unit = pollers.add(poller): Unit
 
-  /** How many pollers have yet to take the closed channel's key out of their selectors. */
+  /** Remaining count of pollers that have not yet flushed this channel's cancelled `SelectionKey`. */
   private val releasing = new java.util.concurrent.atomic.AtomicInteger(0)
 
-  /** `poller`'s selector no longer has the channel: once none has, the channel is closed for good, and so the handle.
+  /** Called by `poller` after flushing this channel's key from its selector; completes handle closure once all pollers
+    * have done so.
     */
   private[nio] def releasedBy(poller: NioPoller): Unit =
     if releasing.decrementAndGet() == 0 then
@@ -67,16 +69,16 @@ abstract class NioChannelHandle(val channel: SelectableChannel, owner: HandleOwn
         throw new IllegalStateException("Concurrent cleanup detected")
       completeClose()
 
-  /** Each op that begins to wait has its listener's selector report the channel (see `NioPoller.arm`). */
+  /** Arms `listener`'s selector interest for this channel when an operation begins waiting (see `NioPoller.arm`). */
   override def waiterWaits(read: Boolean, listener: NioPoller): Unit = listener.arm(this, read)
 
-  /** As the handle closes, while its channel is still open: what it leaves outside it is removed. */
+  /** Hook run during close while the channel is still open to clean up external resources (e.g., Unix socket files). */
   protected def beforeChannelCloses(): Unit = ()
 
-  /** A channel registered with a selector is closed for good, its descriptor released and its port free, only once that
-    * selector has taken its key out, which it does as it next selects. So the close of a handle that was ever waited on
-    * is finished by the workers whose selectors have it (`NioPoller.release`), and whoever closes it is told then; one
-    * that never was is closed here and now.
+  /** Closes the underlying channel. On the JVM, a channel registered with a `Selector` only releases its OS file
+    * descriptor and port after the selector processes key cancellation on its next `select`; therefore handles that
+    * were ever registered complete asynchronously via `NioPoller.release`, while unregistered handles complete
+    * immediately.
     */
   final def cleanup()(using ClosePermit): Boolean =
     try beforeChannelCloses()
@@ -101,15 +103,15 @@ final class PipeWrite(sink: Pipe.SinkChannel, owner: HandleOwner) extends NioCha
   def writes: GatheringByteChannel = sink
   private[nio] def interest(read: Boolean): Int = SelectionKey.OP_WRITE
 
-/** A socket: what its options and addresses are asked of. */
+/** Socket handle exposing its `NetworkChannel` for querying/setting socket options and addresses. */
 sealed trait NioSocket extends NioHandle:
   def network: NetworkChannel
 
-  /** The kind of socket it is, which says what options apply to it. */
+  /** Socket kind used to validate applicable `SocketOption`s. */
   def kind: SocketOption.Kind
 
-/** A connected stream socket, IP or Unix: one read and one write at a time, as any stream. While its connect is under
-  * way it is waited for as one to write to, which the JDK reports as its connect being ready to finish.
+/** Connected IP or Unix stream socket allowing one concurrent read and write. While connecting, write waiters monitor
+  * `OP_CONNECT` until the connection completes.
   */
 final class NioConnection(private[nio] val socket: SocketChannel, val kind: SocketOption.Kind, owner: HandleOwner)
     extends NioChannelHandle(socket, owner),
@@ -122,8 +124,8 @@ final class NioConnection(private[nio] val socket: SocketChannel, val kind: Sock
   private[nio] def interest(read: Boolean): Int =
     if read then SelectionKey.OP_READ else SelectionKey.OP_WRITE | SelectionKey.OP_CONNECT
 
-/** A listening stream socket, IP or Unix, whose accepts take turns. A Unix one removes the socket file it bound as it
-  * closes.
+/** Listening IP or Unix stream socket whose concurrent accepts are queued in order. Unix listeners unlink their bound
+  * socket file on close.
   */
 final class NioListener(
     private[nio] val server: ServerSocketChannel,
@@ -138,7 +140,7 @@ final class NioListener(
   override protected def queuesWaiters(read: Boolean): Boolean = true
   override protected def beforeChannelCloses(): Unit = if bound != null then bound.remove()
 
-/** An IP datagram socket, whose receives take turns, as do its sends. */
+/** IP datagram socket whose concurrent receives and sends are each queued in order. */
 sealed abstract class NioDatagramSocket(
     private[nio] val datagrams: DatagramChannel,
     val kind: SocketOption.Kind,
@@ -155,8 +157,8 @@ final class NioBoundDatagram(datagrams: DatagramChannel, owner: HandleOwner)
 final class NioConnectedDatagram(datagrams: DatagramChannel, owner: HandleOwner)
     extends NioDatagramSocket(datagrams, SocketOption.Kind.ConnectedDatagram, owner)
 
-/** A regular file: read and written at offsets, and as a stream at the position it carries. Its ops are done off the
-  * workers, never waited for on a selector, which takes no file: its channel is closed as the handle is.
+/** Regular file handle supporting both positional and stream-positioned I/O. File operations run off worker threads
+  * (never on a `Selector`), so closing completes synchronously when the channel closes.
   */
 final class NioFile(private[nio] val file: FileChannel, owner: HandleOwner)
     extends AbstractBaseHandle(owner),

@@ -12,11 +12,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
-/** The file calls, which block for the disk, on the JDK's file channels. For threads that may block, never a worker's.
+/** Blocking file I/O helpers over JDK `FileChannel`s. Must only be called on threads permitted to block, never directly
+  * on an I/O worker thread.
   */
 private[nio] object NioFiles {
 
-  /** Opens the regular file at `path`, which must exist; anything else is refused. */
+  /** Opens an existing regular file at `path` (rejecting missing or non-regular files). */
   def open(path: String, write: Boolean, owner: HandleOwner): NioFile = {
     val file = Path.of(path)
     if !Files.isRegularFile(file) then throw new IOException(s"Not a regular file: $path")
@@ -28,17 +29,19 @@ private[nio] object NioFiles {
         throw failure
   }
 
-  /** A file's channel used the way it was not opened fails as I/O does, not as a program's error. */
+  /** Translates `NonReadableChannelException`/`NonWritableChannelException` into `IOException` so mismatched access
+    * modes fail consistently as I/O errors.
+    */
   private inline def asIo[T](inline body: T): T =
     try body
     catch
       case _: NonReadableChannelException => throw new IOException("The file was opened for writing, not reading")
       case _: NonWritableChannelException => throw new IOException("The file was opened for reading, not writing")
 
-  /** Fills `buf` from `file` at `offset`, moving its position: the bytes read, 0 at the end of the file. */
+  /** Reads from `file` at `offset` into `buf` (advancing its position). Returns bytes read, or `0` at EOF. */
   def readAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = asIo(Math.max(file.file.read(buf, offset), 0))
 
-  /** Drains `buf` into `file` at `offset`, moving its position: the bytes written. */
+  /** Writes from `buf` (advancing its position) to `file` at `offset`. Returns bytes written. */
   def writeAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = asIo(file.file.write(buf, offset))
 
   def sync(file: NioFile): Unit = file.file.force(true)

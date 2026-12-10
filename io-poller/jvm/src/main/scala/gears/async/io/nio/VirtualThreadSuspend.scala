@@ -5,9 +5,9 @@ import gears.async.SuspendSupport
 import java.util.concurrent.locks.LockSupport
 import scala.annotation.unchecked.uncheckedVariance
 
-/** A value one thread hands to another, which waits for it parked: a field and an unpark, with no lock. One thread
-  * waits at a time. Whoever gives writes the value and then looks for a waiter; whoever waits says so and then looks
-  * for the value: one of the two sees the other.
+/** Lock-free single-waiter value handover between two threads using a volatile field and `LockSupport.park`/`unpark`.
+  * The giver writes the value before checking for a waiter, and the waiter registers itself before re-checking the
+  * value, guaranteeing at least one side observes the other.
   */
 private[nio] final class Handover:
   @volatile private var value: Any = Handover.Nothing
@@ -20,8 +20,8 @@ private[nio] final class Handover:
     val waiting = waiter
     if waiting != null then LockSupport.unpark(waiting)
 
-  /** Parks until a value has been given, and returns it, leaving it there. An interrupt does not end the wait: it is
-    * kept for the thread to find afterwards, as a park returns at once for as long as one is pending.
+  /** Parks until a value is delivered and returns it (leaving it stored). Ignores interrupts while waiting and restores
+    * the interrupt flag afterward so `park` does not spin.
     */
   def take(): Any =
     var taken = value
@@ -42,13 +42,13 @@ private[nio] final class Handover:
 private[nio] object Handover:
   private val Nothing = new AnyRef
 
-/** Suspension on virtual threads, as gears' `VThreadSupport` has it, for threads started however the scheduler mixing
-  * this in starts them (`startThread`): a boundary's body runs on a thread of its own, and a suspension is that thread
-  * parked until it is given its input.
+/** `SuspendSupport` implementation backed by virtual threads (similar to Gears' `VThreadSupport`), delegating thread
+  * creation to `startThread`. Each boundary runs on its own virtual thread, and suspending parks that thread until
+  * resumed with a value.
   */
 trait VirtualThreadSuspend extends SuspendSupport:
 
-  /** Starts a virtual thread that runs `body`. */
+  /** Starts a virtual thread to execute `body`. */
   protected def startThread(body: Runnable): Unit
 
   final class ThreadLabel[R] private[VirtualThreadSuspend] ():
@@ -94,11 +94,11 @@ trait VirtualThreadSuspend extends SuspendSupport:
     label.setResult(result)
     suspension.waitInput()
 
-  /** Wakes the suspended thread with its input, and returns: the thread goes on wherever its scheduler runs it. */
+  /** Delivers `arg` to the suspended thread and unparks it; execution resumes on its scheduler. */
   protected final def wake[T, R](suspension: Suspension[T, R], arg: T): Unit =
     suspension.label.clearResult()
     suspension.setInput(arg)
 
-  /** A boundary on a thread of its own, which nothing waits for. */
+  /** Starts a detached boundary on its own virtual thread without waiting for its result. */
   protected final def startBoundary(body: Label[Unit] ?=> Unit): Unit =
     startThread(() => body(using new ThreadLabel[Unit]()))

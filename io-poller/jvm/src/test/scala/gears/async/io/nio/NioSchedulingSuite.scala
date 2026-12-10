@@ -6,7 +6,7 @@ import gears.async.Future
 
 import scala.concurrent.duration.*
 
-/** Where each of the two backends runs a program's futures, and that both wake them from their workers. */
+/** Verifies thread placement for `NioBackend` and `NioPoolBackend` and that both wake futures from their workers. */
 class NioSchedulingSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
 

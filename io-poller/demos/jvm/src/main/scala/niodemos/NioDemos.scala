@@ -5,10 +5,9 @@ import gears.async.io.Io
 import gears.async.io.nio.{NioBackend, NioOps, NioPoolBackend}
 import gears.io.demos.{DemoBackends, DemoCommands, DemoRunner}
 
-/** The gears demos over the JVM backends: the testkit's demo command line (`DemoCommands`), run as
-  * `sbt "ioPollerDemosJVM/run <command>"`, on the JDK's virtual threads, or with `--backend nio-pool` on virtual
-  * threads that the backend's own pool carries. The demos that need FIFOs or Unix datagram sockets, which the JDK
-  * lacks, fail saying so.
+/** Gears I/O demos over the JVM backends (`DemoCommands`), invoked via `sbt "ioPollerDemosJVM/run <command>"`. Uses
+  * `NioBackend` (JDK virtual threads) by default, or `NioPoolBackend` with `--backend nio-pool`. Demos requiring FIFOs
+  * or Unix datagram sockets fail with an unsupported-capability error since the JDK lacks them.
   */
 object NioDemos {
   private object OnThreads extends DemoRunner[NioOps.type] {

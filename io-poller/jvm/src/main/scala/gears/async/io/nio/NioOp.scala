@@ -43,10 +43,10 @@ import java.nio.channels.DatagramChannel
 import java.nio.channels.Pipe
 import scala.concurrent.duration.FiniteDuration
 
-/** An op of this backend's, of one of the kinds a backend has (see `BackendOp`). */
+/** Operation belonging to the NIO backend (see `BackendOp`). */
 sealed trait NioOp extends BackendOp[NioPoller]:
 
-  /** A worker takes any op of this backend's among its timers (see `NioPoller.Timer`). */
+  /** Registers this operation on `worker`'s timer heap (see `NioPoller.Timer`). */
   final def _holdTimer(worker: NioPoller): Unit = worker.addTimer(this)
 
 sealed trait NioReadinessOp extends NioOp, BackendOp.Readiness[NioPoller]
@@ -63,8 +63,8 @@ sealed trait NioDeadlineOp extends NioOp, BackendOp.Timed[NioPoller], Deadline
 
 sealed trait NioCloseOp extends NioOp, BackendOp.Close[NioPoller]
 
-/** A stream read's calls on the JDK's channels: mixed into the op. A channel that has nothing to read reads nothing,
-  * which is a read that would block, and says -1 at the end of its stream.
+/** Mixin providing non-blocking stream read calls over JDK channels (`0` maps to `Moved.Blocked`, `-1` maps to
+  * `Moved.EndOfStream`).
   */
 trait NioReadOps[H <: NioReadable]:
   final def _readHandle(handle: H, buf: ByteBuffer): Moved = NioReadOps.read(handle.reads.read(buf).toLong)
@@ -74,9 +74,7 @@ object NioReadOps:
   private[nio] def read(count: Long): Moved =
     if count > 0 then Moved.of(count) else if count == 0 then Moved.Blocked else Moved.EndOfStream
 
-/** A stream write's calls, as `NioReadOps` has a read's. A channel with no room writes nothing, which is a write that
-  * would block.
-  */
+/** Mixin providing non-blocking stream write calls over JDK channels (`0` maps to `Moved.Blocked`). */
 trait NioWriteOps[H <: NioWritable]:
   final def _writeHandle(handle: H, buf: ByteBuffer): Moved = NioWriteOps.written(handle.writes.write(buf).toLong)
   final def _writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved = NioWriteOps.written(handle.writes.write(bufs))
@@ -157,9 +155,7 @@ private[nio] final class NioShutdownOutput(connection: NioConnection)
 
 // ---- Datagram sockets
 
-/** Opens a datagram socket of kind `kind`, bound to `local` and connected to `remote` where given, as the handle `make`
-  * makes of it.
-  */
+/** Opens a datagram socket of `kind`, optionally bound to `local` and connected to `remote`, wrapping it via `make`. */
 private[nio] final class NioOpenDatagram[D <: NioDatagramSocket](
     local: IpSocketAddress | Null,
     remote: IpSocketAddress | Null,
@@ -177,7 +173,7 @@ private[nio] final class NioReceive[A <: AnyRef](socket: NioDatagramSocket, buf:
   def _receive(socket: NioDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
     NioDatagrams.receive(socket.datagrams, buf, from)
 
-/** Sends to `to`, or to the socket's peer if it is null, which a connected socket's send has it. */
+/** Sends a datagram packet to `to`, or to the connected peer when `to` is `null`. */
 private[nio] final class NioSend(socket: NioDatagramSocket, bufs: Array[ByteBuffer], to: IpSocketAddress | Null)
     extends AbstractSendOp(socket, bufs, connected = to == null),
       NioReadinessOp:
@@ -219,8 +215,8 @@ private[nio] final class NioFileSync(file: NioFile) extends AbstractFileSyncOp(f
 
 // ---- Name resolution
 
-/** The JDK's lookup blocks, so it runs off the workers. An unknown host is the JDK's `UnknownHostException`, which is
-  * an `IOException`.
+/** Blocking host resolution using JDK `InetAddress.getAllByName`, run off worker threads. Unknown hosts throw
+  * `UnknownHostException` (an `IOException`).
   */
 private[nio] final class NioResolve(host: String, into: Slot[List[IpAddress]])
     extends AbstractResolveOp(host, into),

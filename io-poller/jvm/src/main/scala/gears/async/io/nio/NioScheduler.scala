@@ -12,12 +12,12 @@ import gears.async.io.shareable.WorkpoolScheduler
 import java.util.concurrent.ThreadFactory
 import scala.concurrent.duration.FiniteDuration
 
-/** A pool of `workers` workers, each with a selector, a heap of timers and an inbox, as the kqueue backend's are, for a
-  * program whose futures are virtual threads. A future's op is tried on its own thread, and one that must wait is given
-  * to a worker: its time limit to the worker's heap, its handle to the worker's selector, which does the op's work once
-  * the handle is ready and wakes the future.
+/** Workpool scheduler for JVM NIO backends: runs `workers` selector-based workers, each with a `Selector`, timer heap,
+  * and task inbox, serving futures implemented as virtual threads. Operations are attempted on the future's thread;
+  * waiting operations register their timeout and channel on a worker, which performs the work on readiness and wakes
+  * the future.
   *
-  * What carries the virtual threads is the subclass's: `threads` makes them.
+  * Subclasses supply the virtual-thread `ThreadFactory` via `threads`.
   */
 abstract class NioScheduler(
     backend: Backend { type Interface = NioOps.type },
@@ -26,14 +26,13 @@ abstract class NioScheduler(
 ) extends WorkpoolScheduler[NioOps.type](backend, NioOps, workers, onStarvation),
       VirtualThreadSuspend {
 
-  /** Makes the virtual threads the program's futures are. */
+  /** Factory creating virtual threads for futures. */
   protected def threads: ThreadFactory
 
   protected final def startThread(body: Runnable): Unit = threads.newThread(body).start()
 
-  /** A future is a virtual thread of its own. A pool that has shut down refuses it as the native one does: where the
-    * pool carries the threads, the JDK is told so its own way (`RejectedExecutionException`), which is not a caller's
-    * to see.
+  /** Starts `body` on a new virtual thread, rejecting submissions after shutdown (`IllegalStateException`, translating
+    * internal `RejectedExecutionException` when workers carry virtual threads).
     */
   override def execute(body: Runnable): Unit =
     try startThread(body)
@@ -44,11 +43,13 @@ abstract class NioScheduler(
   override private[async] def scheduleBoundary(body: Label[Unit] ?=> Unit)(using s: Scheduler): Unit =
     startBoundary(body)
 
-  /** The suspended thread is woken where it is: nothing of it runs here. */
+  /** Unparks the suspended virtual thread without running it inline on the caller's thread. */
   override private[async] def resumeAsync[T, R](suspension: Suspension[T, R])(arg: T)(using s: Scheduler): Unit =
     wake(suspension, arg)
 
-  /** A worker fires the timer, and the body runs on a thread of its own, not the worker's. */
+  /** Schedules `body` on a worker timer heap, launching it on its own virtual thread when due so it does not run on the
+    * worker thread.
+    */
   override def schedule(delay: FiniteDuration, body: Runnable): Cancellable =
     super.schedule(delay, () => execute(body))
 
@@ -56,8 +57,8 @@ abstract class NioScheduler(
 
   override def makeWorker(id: Int, owner: HandleOwner): NioWorker = new NioWorker(id, owner)
 
-  /** Whether the futures run on threads of their own, not the workers': then an op's work that blocks is done by the
-    * future itself, and a timer already due is a yield.
+  /** Whether futures run on independent threads (not mounted directly on pool workers), allowing blocking operations to
+    * run directly on the caller's virtual thread and already-due timers to yield.
     */
   protected def futuresOnOwnThreads: Boolean = false
 
@@ -74,9 +75,8 @@ abstract class NioScheduler(
   }
 }
 
-/** The pool of a program on the JDK's own virtual threads: its futures run on the JDK's scheduler, and the workers do
-  * nothing but wait on their selectors and timers for them. An op that waits goes to a worker chosen by the thread
-  * performing it, so that one future's ops keep to one worker.
+/** Scheduler for `NioBackend`: futures run on the JDK's virtual-thread scheduler while pool workers handle selectors
+  * and timers. Each virtual thread hashes to a consistent worker so its operations stay localized to one worker.
   */
 final class NioThreadsScheduler(workers: Int, onStarvation: Starvation.Handler = Starvation.printWarning)
     extends NioScheduler(NioBackend, workers, onStarvation) {
@@ -87,22 +87,21 @@ final class NioThreadsScheduler(workers: Int, onStarvation: Starvation.Handler =
 
   override protected def futuresOnOwnThreads: Boolean = true
 
-  /** The futures are not the workers' tasks: one that never waits keeps nothing of a worker's. */
+  /** Disabled because futures run on the JDK scheduler and non-suspending ops cannot starve pool workers. */
   override protected def budgetSpent(worker: PoolWorker): Boolean = false
 }
 
-/** The pool of a program whose virtual threads the workers carry, in place of the JDK's scheduler: a future runs on a
-  * worker's thread, as on Scala Native, and one woken by a worker goes on there, with no other thread to hand it to. An
-  * op that waits goes to the worker carrying the future performing it. It needs what `VirtualCarriers` does of the JDK.
+/** Scheduler for `NioPoolBackend`: mounts virtual threads directly onto pool workers via `VirtualCarriers` so woken
+  * futures continue on the waking worker's thread without a thread handoff. Waiting operations prefer the carrying
+  * worker.
   *
-  * A future is not tied to its worker: one that blocks on a monitor, or is woken by a thread of the JDK's, may go on
-  * elsewhere, between any two steps of an op. So nothing here relies on the caller being on a worker's own thread, any
-  * more than the pool on the JDK's threads does; the worker is where the op's wait is cheapest, not where it must be.
+  * Virtual threads may still migrate between workers (e.g., if parked on a monitor or woken by a JDK thread), so no
+  * operation relies on worker-thread affinity for correctness—selecting the carrying worker is purely an optimization.
   */
 final class NioPoolScheduler(workers: Int, onStarvation: Starvation.Handler = Starvation.printWarning)
     extends NioScheduler(NioPoolBackend, workers, onStarvation) {
 
-  /** A thread's continuation is a task of the worker carrying whoever made it ready to run, or of the workers in turn.
+  /** Submits virtual-thread continuations to the carrying worker (preserving locality) or round-robin across workers.
     */
   protected val threads: ThreadFactory = VirtualCarriers.factory { continuation =>
     try runOnWorker(continuation)
