@@ -1,8 +1,8 @@
 # gears.async.io: asynchronous I/O for gears
 
 An interface for asynchronous I/O that gears programs write once and run on any backend, the contract suites every
-backend is checked against, demos written against the interface alone, and a reference backend on the JDK that exists
-to pass the contracts, not to be fast. A program performs ops, built by its backend, with the `Io` that `Io.run` gives
+backend is checked against, demos written against the interface alone, a reference backend on the JDK that exists
+to pass the contracts, not to be fast, and a backend for Scala.js on Node.js. A program performs ops, built by its backend, with the `Io` that `Io.run` gives
 it. Futures, groups, `sleep` and `withTimeout` work as anywhere in gears, `sleep` on the backend's own timers.
 
 ## Where to start reading
@@ -15,7 +15,8 @@ it. Futures, groups, `sleep` and `withTimeout` work as anywhere in gears, `sleep
    Stream checks take a fixture that supplies connected handles. Each capability contract requires only the capability
    it checks; combinations such as FIFOs versus regular files are separate integration contracts.
 3. **The reference backend**, `io-reference/`: the semantics on the JDK's channels, over a plain selector poll.
-4. **SimpleIO**, `gears.io.testkit.SimpleIO` in `io-testkit/`: an API with result-returning openers and streams,
+4. **The Node.js backend**, `io-poller/js/`: the same semantics on a single thread over Node.js callbacks.
+5. **SimpleIO**, `gears.io.testkit.SimpleIO` in `io-testkit/`: an API with result-returning openers and streams,
    written over the public interface alone, which shows what the interface is for.
 
 ## Layout
@@ -26,9 +27,11 @@ it. Futures, groups, `sleep` and `withTimeout` work as anywhere in gears, `sleep
 | `ioTestkit` (`io-testkit/`, JVM, Scala Native and Scala.js) | the contract suites and `BufferArena` (`gears.async.io.testkit`), `SimpleIO` with `SimpleIOChecks` (`gears.io.testkit`), and the gears demos (`gears.io.demos`) with their command line, `DemoCommands` | core, munit, mainargs |
 | `ioReference` (`io-reference/`, JVM) | the reference backend, `gears.async.io.reference.ReferenceBackend`, and its suites | core, the testkit's contracts |
 | `ioReferenceDemos` (`io-reference/demos/`) | the demos over the reference backend: `ioReferenceDemos/run <command>` | the reference backend, the testkit |
+| `ioPoller` (`io-poller/`, JVM, Scala Native and Scala.js) | event-queue backends and test suites: `gears.async.io.nio.NioBackend` and `NioPoolBackend` on JVM, `gears.async.io.eventpolling.EventPollingBackend` on Scala Native (`kqueue` or `epoll`), and `gears.async.io.node.NodeBackend` on Scala.js (`shared/` holds common code under `gears.async.io.shareable`; `jvm-native/` holds multithreaded pool code) | core, the testkit's contracts |
+| `ioPollerDemos` (`io-poller/demos/`) | demos over these backends: `ioPollerDemosJVM/run <command>`, `ioPollerDemosNative/run <command>`, and `ioPollerDemosJS/fastLinkJS` run under Node.js | the backends, the testkit |
 
-The interface is in `shared/`, so it compiles on every platform gears does, and so does the testkit, though only the
-JVM has a backend to run its contracts and demos on yet. A backend outside this repository is written in a package
+The interface is in `shared/`, so it compiles on every platform gears does, and so does the testkit; the
+JVM, Scala Native and Scala.js each have a backend to run its contracts and demos on. A backend outside this repository is written in a package
 under `gears.async.io`, since what a backend implements and programs do not see is `private[io]`: how it performs an
 op (`Io.performWithin`) and how it runs a program (`Backend.run`, which `Io.run` calls). A handle is an object of its
 backend's own class, so a program can neither forge one nor pass one backend's handle to another, whose `Handle` is a
@@ -171,6 +174,42 @@ waited for on one selector that one thread polls, then tried again. Timers park 
 by the caller; blocking code and name lookups run on threads of their own. Nothing is tuned for speed: it is what the
 contracts are checked against, and the plainest way to read the semantics as code.
 
+## The Node.js backend
+
+`NodeBackend` (in `io-poller/js/`) targets Scala.js compiled to WebAssembly on Node.js 26+, where Gears suspends via
+JSPI. Programs run single-threaded on Node's event loop: each operation is attempted immediately on the calling future
+and, if not ready, suspends the future while waiting on a handle listener, the timer heap, or a Node callback. Because
+`Io.run(using NodeBackend)` suspends its caller, it must be called inside Scala.js `js.async`; `NodeBackend.start(program)`
+wraps both and returns a `js.Promise` for main methods or JS callbacks.
+
+It supports timers, IP stream and datagram sockets, Unix stream sockets, regular files, host name resolution, and FIFOs.
+It omits `Blocking` (no second thread to block), `UnixDatagrams` (Node's `dgram` supports UDP only), and `Pipes` (Node
+only creates pipes for child processes; the test suite runs stream contracts over TCP and an in-memory fixture). Like
+the native and JVM backends, it is layered: `base` provides platform-neutral handle/op state machines, readiness
+waiting, and a single timer heap driving one Node `setTimeout` for the earliest deadline; `host` wraps Node I/O into
+non-blocking value-returning sources/sinks; and `NodeOp.scala`, `NodeHandles.scala`, `NodeOps.scala`, and `NodeLoop.scala`
+expose the capability traits and dispatch loop.
+
+Key behavioral details where Node.js differs from OS sockets:
+
+- **Streams** (`net.Socket`) use flowing mode with `pause()`/`resume()` backpressure so senders throttle when no reader
+  is active. Writes submit chunks of at most 64 KiB and wait until `writableLength` drains before accepting the next
+  chunk, so a waiting write cancelled before flush has written nothing. Pooled reads wrap Node's chunks without copying
+  (the pool only tracks the held count); other reads/writes take one block copy for direct buffers and two copies for
+  heap buffers.
+- **Listeners and datagram sockets** buffer eagerly delivered connections and packets in the handle up to the listener
+  backlog or `SO_RCVBUF` (dropping excess datagrams).
+- **Uncancellable Node calls** (file I/O, datagram sends) run to completion: cancellation, timeout, or handle close
+  takes effect once the callback fires (dropping file op results, while completed sends succeed).
+- **FIFO read ends** use non-blocking `fs.read` with exponential backoff polling (1 ms up to 16 ms) while waiting,
+  because Node streams do not report EOF when a FIFO's writer closes. This is the only polling path in the backend.
+- **Socket options**: supports `NoDelay` on TCP connections and `ReceiveBuffer`/`SendBuffer` on datagram sockets.
+  `KeepAlive` timings, stream buffer sizes, `DontFragment`, and `ReusePort` are reported as unsupported.
+- **Unix socket names**: Node does not expose peer/local Unix paths on sockets, so connections report the path they
+  connected to or were accepted on and an empty path for the other end.
+- **Non-suspending operations** yield a turn to Node's event loop every 256 operations so continuously ready futures
+  cannot starve timers or socket callbacks.
+
 ## SimpleIO and the demos
 
 `SimpleIO`, in `gears.io.testkit`, is written over the public interface alone. Its package and the demos' package,
@@ -180,13 +219,17 @@ repeatable pooled read consumed as a gears channel, with the pool's window and t
 `SimpleIOChecks` checks its stream helpers over a supplied stream fixture; `SimpleIOIpStreamChecks` and
 `SimpleIOResolveChecks` check their respective capabilities independently. Each demo takes the `Io` it runs with, over
 the capabilities it needs, and its `Async`, and only a backend's demo application starts a program:
-`ioReferenceDemos/run <command>`.
+`ioReferenceDemos/run <command>`, or, for the Node.js backend, `ioPollerDemosJS/fastLinkJS` and then
+`node --stack-size=204800 target/out/sjs1/scala-3.9.0/iopollerdemos/iopollerdemos-fastopt/main.js <command>`.
 
 ## Running the suites
 
 ```
 sbt --client ioReference/test        # capability contracts, futures and SimpleIO over the reference backend
 sbt --client ioTestkitJVM/test       # the testkit's own tests
+sbt --client ioPollerJS/testFull     # capability contracts and SimpleIO over NodeBackend (Node.js 26+)
+sbt --client ioPollerJVM/testFull    # capability contracts, SimpleIO, and pool tests over the JVM backends
+sbt --client ioPollerNative/testFull # capability contracts, SimpleIO, and pool tests over the native backend (kqueue/epoll)
 sbt --client 'ioTestkitNative/compile; ioTestkitJS/compile'
 ```
 
