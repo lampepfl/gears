@@ -34,8 +34,7 @@ abstract class EventPollingScheduler(workers: Int, onStarvation: Starvation.Hand
 
 object EventPollingScheduler {
 
-  /** Creates the platform-specific `EventPollingScheduler` selected at link time (see
-    * `EventPollingBackend.scheduler`).
+  /** Creates the platform-specific `EventPollingScheduler` selected at link time (see `EventPollingBackend.scheduler`).
     */
   def apply(workers: Int, onStarvation: Starvation.Handler = Starvation.printWarning): EventPollingScheduler =
     EventPollingBackend.scheduler(workers, onStarvation)

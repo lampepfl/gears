@@ -62,8 +62,8 @@ trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, 
       completeFromWork(Failure(failure))
     }
 
-  /** Returns the cancellation or timeout exception that arrived while an uncancellable call was in flight, or `null`
-    * if none arrived.
+  /** Returns the cancellation or timeout exception that arrived while an uncancellable call was in flight, or `null` if
+    * none arrived.
     */
   protected final def interruptedBy: Throwable | Null =
     if cancelledDuringWork then new GearsCancellationException()
@@ -81,8 +81,7 @@ abstract class SingleUseOp extends shareable.SingleUseAbstractTimerHeapOp, CallS
 /** Repeatable Node callback operation (one concurrent performer at a time). */
 abstract class RepeatableOp extends shareable.RepeatableAbstractTimerHeapOp, CallState
 
-/** Mixin for operations whose work is an asynchronous Node callback call, mixed into `SingleUseOp` or
-  * `RepeatableOp`.
+/** Mixin for operations whose work is an asynchronous Node callback call, mixed into `SingleUseOp` or `RepeatableOp`.
   */
 trait CallOp extends CallState {
 
@@ -136,8 +135,7 @@ trait HandleCall[H <: BaseHandle] extends CallOp {
   /** Verifies that `handle` belongs to `owner`. */
   override protected def admit(owner: shareable.HandleOwner): Unit = owner.check(handle)
 
-  /** Claims work on `handle` and claims this operation before running `body`; rolls back both claims if `body`
-    * throws.
+  /** Claims work on `handle` and claims this operation before running `body`; rolls back both claims if `body` throws.
     */
   protected final def calling(body: => Unit): Unit = {
     handle.claimWork()

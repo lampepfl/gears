@@ -29,13 +29,11 @@ trait ByteSource {
   /** Callback set by the owning handle, invoked when data, EOF, or an error becomes available. */
   var onReadable: (() => Unit) | Null = null
 
-  /** Notifies the source when a reader starts (`on = true`) or stops (`on = false`) waiting (used by polling
-    * sources).
+  /** Notifies the source when a reader starts (`on = true`) or stops (`on = false`) waiting (used by polling sources).
     */
   def listening(on: Boolean): Unit = ()
 
-  /** Closes this source. Returns `true` if closed synchronously, or `false` if `done` will be invoked
-    * asynchronously.
+  /** Closes this source. Returns `true` if closed synchronously, or `false` if `done` will be invoked asynchronously.
     */
   def close(done: () => Unit): Boolean
 }

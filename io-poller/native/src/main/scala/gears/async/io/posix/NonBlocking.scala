@@ -93,8 +93,7 @@ object NonBlocking {
     }
   }
 
-  /** Populates up to `MaxBuffers` entries in `vectors` from the non-empty buffers in `bufs`; returns the count
-    * filled.
+  /** Populates up to `MaxBuffers` entries in `vectors` from the non-empty buffers in `bufs`; returns the count filled.
     */
   def fill(vectors: Ptr[uio.iovec], bufs: Array[java.nio.ByteBuffer]): Int = {
     var count = 0

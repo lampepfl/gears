@@ -386,8 +386,7 @@ object CapBench {
     }
   }
 
-  /** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected
-    * responses.
+  /** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected responses.
     */
   private final class CacheClient(id: Int) {
     private val kept = new java.util.HashMap[String, Array[Byte]]()

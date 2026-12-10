@@ -12,8 +12,8 @@ import scala.scalajs.js.typedarray.Uint8Array
   * calling `socket.pause()` (so Node buffers up to its high-water mark and then stops reading from the OS, preserving
   * TCP flow control); draining the buffered chunk calls `socket.resume()`.
   *
-  * Writes submit at most `ChunkSize` bytes at a time and block further writes while `socket.writableLength > 0` so
-  * Node never buffers unboundedly and a waiting write cancelled before flush has written nothing.
+  * Writes submit at most `ChunkSize` bytes at a time and block further writes while `socket.writableLength > 0` so Node
+  * never buffers unboundedly and a waiting write cancelled before flush has written nothing.
   *
   * Event listeners are attached once for the lifetime of the stream so waiting operations allocate no Node listeners.
   */
@@ -57,8 +57,7 @@ private[node] final class NodeStream(socket: js.Dynamic, readable: Boolean, writ
     }
   }
 
-  /** Advances past `count` consumed bytes in the head buffered chunk, resuming `socket` once all buffered chunks
-    * drain.
+  /** Advances past `count` consumed bytes in the head buffered chunk, resuming `socket` once all buffered chunks drain.
     */
   private def taken(count: Int): Unit = {
     firstAt += count

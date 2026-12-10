@@ -25,8 +25,7 @@ object PosixFileOps {
     } else FileId(info.st_dev.toLong, info.st_ino.toLong, stat.S_ISSOCK(info.st_mode) != 0)
   }
 
-  /** Unlinks `path` only if it still matches `id` (leaving intact any socket file created later by another
-    * listener).
+  /** Unlinks `path` only if it still matches `id` (leaving intact any socket file created later by another listener).
     */
   def unlinkIfStill(path: CString, id: FileId): Unit = {
     val now = fileId(path)

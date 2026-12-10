@@ -128,8 +128,8 @@ private[node] object Addresses {
     val gap = text.indexOf("::")
     if gap >= 0 && text.indexOf("::", gap + 1) >= 0 then return null
 
-    /** Parses colon-separated 16-bit IPv6 hex groups (allowing a trailing dotted-IPv4 suffix when `last` is `true`),
-      * or returns `null` if invalid.
+    /** Parses colon-separated 16-bit IPv6 hex groups (allowing a trailing dotted-IPv4 suffix when `last` is `true`), or
+      * returns `null` if invalid.
       */
     def groups(part: String, last: Boolean): List[Int] | Null =
       if part.isEmpty then Nil
