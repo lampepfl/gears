@@ -3,8 +3,9 @@ package shareable
 
 import java.nio.ByteBuffer
 
-/** Receives one packet on a datagram socket, waiting for one while there is none. Receives performed at once on one
-  * socket take turns, each a whole packet (see `WaiterQueue`). `from`, if given, takes the packet's sender.
+/** Receives one packet on a datagram socket, waiting if none is available. Concurrent receives on the same socket take
+  * turns, each receiving a complete packet (see `WaiterQueue`). If `from` is non-null, it receives the packet's sender
+  * address.
   */
 abstract class AbstractReceiveOp[H <: ReadinessHandle, A <: AnyRef](
     socket: H,
@@ -13,8 +14,9 @@ abstract class AbstractReceiveOp[H <: ReadinessHandle, A <: AnyRef](
 ) extends AbstractReadinessOp[H](socket) {
   Checks.checkFillable(buf)
 
-  /** Takes one packet, if there is one, into `buf`, cleared first and left flipped, what does not fit dropped, and
-    * writes its sender into `from` if that is given: whether there was one. Must not block.
+  /** Attempts to receive one packet into `buf` (clearing it first, flipping it afterward, and discarding excess bytes)
+    * and writes its sender address into `from` if non-null. Returns `true` if a packet was received, or `false` if none
+    * was ready. Must not block.
     */
   def _receive(socket: H, buf: ByteBuffer, from: Slot[A] | Null): Boolean
 
@@ -28,8 +30,9 @@ abstract class AbstractReceiveOp[H <: ReadinessHandle, A <: AnyRef](
   protected final def attempt(): Moved = if _receive(socket, buf, from) then Moved(1) else Moved.Blocked
 }
 
-/** Sends `bufs`, in order, as one packet on a datagram socket, waiting for room while the socket has none. Sends
-  * performed at once on one socket take turns. A `connected` socket sends no empty packet (see `IpDatagrams.send`).
+/** Sends the remaining bytes of `bufs` in order as a single datagram packet, waiting if the socket has no buffer space.
+  * Concurrent sends on the same socket take turns. On a `connected` socket, empty packets are rejected (see
+  * `IpDatagrams.send`).
   */
 abstract class AbstractSendOp[H <: ReadinessHandle](
     socket: H,
@@ -38,8 +41,8 @@ abstract class AbstractSendOp[H <: ReadinessHandle](
 ) extends AbstractReadinessOp[H](socket) {
   Checks.checkBuffers(bufs)
 
-  /** Sends what remains of `bufs` as one packet, consuming them: whether it was sent, or the socket had no room. Must
-    * not block.
+  /** Attempts to send the remaining bytes of `bufs` as one packet, consuming them. Returns `true` if sent, or `false`
+    * if the socket had no buffer space. Must not block.
     */
   def _send(socket: H, bufs: Array[ByteBuffer]): Boolean
 

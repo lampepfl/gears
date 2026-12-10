@@ -7,14 +7,14 @@ import gears.async.io.Io
 import gears.async.io.shareable.WorkpoolScheduler.AsyncOp
 import gears.async.io.shareable.WorkpoolScheduler.ReentrantOp
 
-/** How a pool backend runs a program, where there are threads to run it on and one to wait for it: not on Scala.js,
-  * which is why it is apart from the pool itself.
+/** Runner for multithreaded pool backends (JVM and Scala Native; kept separate from `WorkpoolScheduler` because
+  * Scala.js cannot block a calling thread).
   */
 object PoolRun {
 
-  /** Runs `program` on `pool`, as its backend's `run` does, and shuts the pool down afterwards. The program runs as a
-    * future of the pool's, under the pool's group: a fatal error in a worker cancels it, and is thrown from here once
-    * it has unwound. The caller's thread waits, and runs nothing of the program.
+  /** Executes `program` as a future on `pool` under `pool.rootGroup`, blocks the calling thread until completion, and
+    * shuts down `pool` afterward. If any worker encounters a fatal error, `rootGroup` is cancelled and the error is
+    * rethrown once the program unwinds.
     */
   def apply[I <: Interface { type Op <: AsyncOp & ReentrantOp }, T](pool: WorkpoolScheduler[I])(
       program: Io[I] ?=> Async.Spawn ?=> T

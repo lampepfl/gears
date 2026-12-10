@@ -11,26 +11,30 @@ object TimerHeap {
 
     def debugTimerState(): String
 
-    /** Takes the next timer due by `now` out of the heap, or gives null if none is. A non-null result is guaranteed to
-      * have succeeded `claimAtDeadline` before returning. A due timer that could not be claimed is dropped.
+    /** Removes and returns the next timer due by `now`, or `null` if none is due. A non-null result is guaranteed to
+      * have succeeded `claimAtDeadline`; due timers that cannot be claimed are discarded.
       */
     def nextReadyTimer(now: Long): Timer | Null
 
-    /** When to look at the heap next, which may be before anything is due, or -1 if it is empty. */
+    /** Returns the next deadline to wake for (possibly earlier than any actual due time if a timer was postponed), or
+      * `-1` if the heap is empty.
+      */
     def peekNextDeadline(): Long
   }
 
   trait TimerSource {
 
-    /** The timers this source accepts: for a worker, its pool's ops and what its scheduler runs later. */
+    /** Timer type accepted by this source (for a worker, its backend's operations and scheduled runnables). */
     type Timer <: TimerOp
 
-    /** `timerOp` has a deadline earlier than the heap knows of. A later one needs no call: see `nextReadyTimer`. */
+    /** Notifies the heap that `timerOp`'s deadline moved earlier. Postponed deadlines require no notification (see
+      * `nextReadyTimer`).
+      */
     def notifyDeadlineChange(timerOp: TimerOp): Unit
     def addTimer(timerOp: Timer): Unit
 
-    /** Whether `timerOp` was taken out of the heap, and so is guaranteed to not fire. If false then it was not in the
-      * heap to begin with.
+    /** Removes `timerOp` from the heap, returning `true` if it was present (guaranteeing it will not fire) or `false`
+      * if it was not in the heap.
       */
     def removeTimer(timerOp: TimerOp): Boolean
   }
@@ -38,30 +42,29 @@ object TimerHeap {
   trait TimerOp {
     def deadlineNow: Long
 
-    /** called under the heap's lock when retrieved. If true then the heap now owns the claim for this timer. If false
-      * then the timer will be dropped by the heap.
+    /** Called under the heap's lock when this timer becomes due. Returning `true` grants the heap the claim to fire
+      * this timer; returning `false` causes the heap to discard it.
       */
     def claimAtDeadline(): Boolean
 
-    /** Whether there is a deadline at all. If not, `deadlineNow` means nothing, and the op stays off the heap: only
-      * what completes it can fire it.
+    /** Whether this timer has a deadline. If `false`, `deadlineNow` is ignored and the operation is not placed on the
+      * heap (it completes only via its own completion source).
       */
     def hasDeadline: Boolean = true
 
-    /** Fires the timer. Precondition: claimAtDeadline returned true.
-      */
+    /** Fires the timer. Precondition: `claimAtDeadline` returned `true`. */
     def timerWakeup(actAfter: Long): Unit
 
-    /** Where the heap holds this timer, or -1. Guarded by the heap's lock, as is `heapKey`. */
+    /** Index of this timer in the heap array, or `-1` if absent. Guarded by the heap lock (along with `heapKey`). */
     private[shareable] var heapIndex = -1
 
-    /** The deadline the heap orders this timer by: at most `deadlineNow`, unless a `notifyDeadlineChange` is to come.
+    /** Deadline key used to order this timer in the heap (`<= deadlineNow`, unless `notifyDeadlineChange` is pending).
       */
     private[shareable] var heapKey = 0L
   }
 
-  /** `nanos` from now on `System.nanoTime`'s clock, or the end of that clock if `nanos` goes past it: a deadline that
-    * wrapped around to negative would be due at once.
+  /** Computes a deadline `nanos` from `System.nanoTime()`, saturating at `Long.MaxValue` so overflow cannot wrap to a
+    * negative value and appear immediately due.
     */
   def deadlineAfter(nanos: Long): Long = {
     val now = System.nanoTime()
@@ -70,22 +73,19 @@ object TimerHeap {
   }
 }
 
-/** A binary heap of timers, each knowing its place, so that removing a timer or bringing it forward takes logarithmic
-  * time. Its order is by `heapKey` and never by a deadline read afresh, as a deadline can move at any moment.
+/** Intrusive binary min-heap of timers supporting `O(log n)` removal and deadline decrease. Elements are ordered by
+  * their cached `heapKey` rather than reading `deadlineNow` live, since deadlines may change concurrently.
   *
-  * Whoever waits for its earliest deadline is told when that changes (`earliestChanged`), and when a removal leaves it
-  * empty (`emptied`), by whatever its platform has for that: a worker's poller is woken, and Node's event loop has its
-  * one timer set again.
+  * Subclasses are notified when the earliest deadline moves earlier (`earliestChanged`) or when a removal empties the
+  * heap (`emptied`)—for example, waking a worker's poller or rescheduling Node's timer.
   */
 abstract class BinaryTimerHeap extends TimerHeap {
 
-  /** Claims the heap for one edit, or one look at it, by the calling thread, and gives it up again: what guards the
-    * heap, which is its platform's to choose. Edits are short, never wait, and never claim the heap again inside one.
-    * The worker's own thread makes nearly all of them; other threads make some, a future that was moved to another
-    * worker and takes its op off this one's heap, the pool's monitor looking for a due timer, whoever schedules or
-    * cancels something to run later. So a platform picks what costs least with nobody else there: on the JVM a lock is
-    * that, and on Scala Native, where entering a monitor is several atomic operations and a look-up of the current
-    * thread, a flag is.
+  /** Acquires/releases mutual exclusion for a single heap operation, chosen by the platform. Critical sections are
+    * short, never block, and never re-enter. Most operations come from the worker's own thread, with occasional
+    * cross-thread access (migrated futures removing timers, starvation monitoring, or external
+    * scheduling/cancellation). Platforms choose the lowest-overhead uncontended primitive (e.g., a lock on the JVM, a
+    * spin flag on Scala Native).
     */
   protected def claimHeap(): Unit
   protected def releaseHeap(): Unit
@@ -96,18 +96,18 @@ abstract class BinaryTimerHeap extends TimerHeap {
     finally releaseHeap()
   }
 
-  /** A timer has become the earliest, or the earliest has moved earlier: called with the heap not claimed. */
+  /** Called outside the heap lock when a new earliest deadline is added or the earliest deadline moves earlier. */
   protected def earliestChanged(): Unit
 
-  /** A removal has left the heap empty: called with the heap not claimed. Nothing, unless whoever waits must be told
-    * that there is nothing left to wait for.
+  /** Called outside the heap lock when a removal empties the heap. No-op unless the waiter needs to cancel an active
+    * timer.
     */
   protected def emptied(): Unit = ()
 
   private var heap = new Array[TimerOp](16)
   private var size = 0
 
-  /** Whether any timer is held. */
+  /** Returns `true` if the heap contains at least one timer. */
   final def hasTimers: Boolean = editing(size > 0)
 
   private def place(timerOp: TimerOp, index: Int): Unit = {
@@ -166,7 +166,7 @@ abstract class BinaryTimerHeap extends TimerHeap {
     else siftDown(timerOp, timerOp.heapIndex)
   }
 
-  /** A timer moved later is still at its old place. It is put right here, once that place comes up. */
+  /** Lazily re-sifts timers whose deadlines were postponed once their old `heapKey` reaches the root. */
   final def nextReadyTimer(now: Long): Timer | Null = editing {
     var next: Timer | Null = null
     var looking = true
@@ -190,7 +190,7 @@ abstract class BinaryTimerHeap extends TimerHeap {
     heap.iterator.take(size).mkString("[", ", ", "]")
   }
 
-  /** Tells whoever waits only of a new earliest deadline. */
+  /** Inserts `timerOp` into the heap, notifying `earliestChanged` only if it becomes the new earliest deadline. */
   final def addTimer(timerOp: Timer): Unit = {
     if !timerOp.hasDeadline then throw new IllegalArgumentException("Only an op with a deadline goes on the heap")
     val isNext = editing {
@@ -203,12 +203,10 @@ abstract class BinaryTimerHeap extends TimerHeap {
     if isNext then earliestChanged()
   }
 
-  /** Doesn't wake the worker, which at worst wakes for a timer no longer there, and finds nothing to do.
+  /** Removes `timerOp` without waking the worker (at worst the worker wakes spuriously for a removed timer).
     *
-    * A timer that has fired was taken out as it did, and is found so with no lock: its place is read as it was last
-    * written, which is the performer's own write as it put the timer in, a place it was moved to since, or the heap's
-    * as it took it out, of which the performer, resumed by the firing, sees the last. A place that is stale is not
-    * "none", and is then looked at again under the lock.
+    * Fast-paths without acquiring the lock when `heapIndex < 0` (e.g., for a timer that already fired and was removed
+    * before resuming the performer). If a stale non-negative index is observed, it is re-checked under the lock.
     */
   final override def removeTimer(timerOp: TimerOp): Boolean =
     if timerOp.heapIndex < 0 then false
@@ -234,9 +232,7 @@ abstract class BinaryTimerHeap extends TimerHeap {
   }
 }
 
-/** The heap of a worker, which is woken where it waits on its poller for a new earliest deadline: otherwise it wakes in
-  * time as it is.
-  */
+/** Worker timer heap integrated with a `Poller`, waking the poller whenever the earliest deadline moves earlier. */
 abstract class TimerHeapImpl extends BinaryTimerHeap with Poller {
   protected final def earliestChanged(): Unit = wake()
 }

@@ -14,7 +14,7 @@ import scala.jdk.CollectionConverters.*
 // are built for (`PollerPlatform.backend`): `NioPoolBackend` on the JVM, and `EventPollingBackend` on Scala Native,
 // which is kqueue's or epoll's by the system. Each suite sees only the capabilities its contracts ask for.
 
-/** The names a link-local IPv6 address of this machine has with its interface's name for a scope. */
+/** Collects local link-local IPv6 addresses formatted with their network interface name as scope ID. */
 private[io] object ScopedNames {
   def addresses: List[(String, IpAddress)] =
     NetworkInterface
@@ -36,8 +36,8 @@ private[io] object ScopedNames {
       }
 }
 
-/** Runs a suite's programs on a pool of `count` workers rather than `Io.run`'s one for each processor. On one worker
-  * every op waits on the worker that performs it, and is done, when its handle is ready, by that same thread.
+/** Mixin running a suite's tests on a fixed pool of `count` workers instead of one per processor. With `count = 1`,
+  * every operation waits and completes on the same single worker thread.
   */
 trait OnWorkers(count: Int) extends FailsOnStarvation {
   override protected def workers: Int = count

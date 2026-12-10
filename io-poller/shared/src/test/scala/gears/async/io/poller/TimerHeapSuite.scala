@@ -16,7 +16,7 @@ class TimerHeapSuite extends munit.FunSuite {
     def timerWakeup(actAfter: Long): Unit = ()
   }
 
-  /** The heap alone, as every platform has it, with nothing to guard it and nothing to wake. */
+  /** Minimal unsynchronized `BinaryTimerHeap` with no locking or wake-up notifications. */
   private class Heap extends BinaryTimerHeap {
     type Timer = FakeTimer
     protected def claimHeap(): Unit = ()

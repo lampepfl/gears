@@ -1,9 +1,10 @@
 package gears.async.io.shareable
 
-/** A queue with two ends, of whoever guards it: an array that is gone round, and doubled when it is full.
+/** Unsynchronized circular-buffer deque backed by a power-of-two array that doubles when full (caller must provide
+  * external synchronization).
   *
-  * In place of `java.util.ArrayDeque`, which on Scala.js 1.22.0 loses what it holds when it grows after something has
-  * been taken from its head: the elements it held read back as null, though it still counts them.
+  * Used instead of `java.util.ArrayDeque` due to a bug in Scala.js 1.22.0 where resizing after head removals corrupts
+  * stored elements to `null` while preserving the element count.
   */
 private[io] final class RingDeque[A <: AnyRef] {
   private var slots = new Array[AnyRef | Null](16)
@@ -39,7 +40,7 @@ private[io] final class RingDeque[A <: AnyRef] {
     count += 1
   }
 
-  /** The first element, taken; null if there is none. */
+  /** Removes and returns the first element, or `null` if empty. */
   def pollFirst(): A | Null =
     if count == 0 then null
     else {
@@ -50,7 +51,7 @@ private[io] final class RingDeque[A <: AnyRef] {
       element.asInstanceOf[A]
     }
 
-  /** Takes out the first of the elements that is `element` itself: whether there was one. */
+  /** Removes the first occurrence matching `element` by reference equality (`eq`); returns `true` if found. */
   def remove(element: A): Boolean = {
     var i = 0
     while i < count && (slots(at(i)) ne element) do i += 1
@@ -66,7 +67,7 @@ private[io] final class RingDeque[A <: AnyRef] {
     }
   }
 
-  /** The elements, first to last, in an array `make` makes of their number. */
+  /** Copies all elements in order (first to last) into an array allocated by `make(size)`. */
   def toArray(make: Int => Array[A]): Array[A] = {
     val out = make(count)
     var i = 0

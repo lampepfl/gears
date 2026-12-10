@@ -7,43 +7,44 @@ import java.util.concurrent.atomic.AtomicReference
 
 trait BaseHandle extends HandleState.Holder:
 
-  /** The run the handle was opened in, as its pool's `HandleOwner`: the only one whose ops may use it. */
+  /** The `HandleOwner` of the run that opened this handle; only operations in that run may use it. */
   def owner: HandleOwner
 
-  /** Makes the handle its owner's, and usable: once, by the op that made it, after it is fully constructed, as from
-    * then on its pool may close it from any thread.
+  /** Registers this handle with its owner and marks it open for use. Must be called once by the creating operation
+    * after full construction; after this point the pool may close the handle from any thread.
     */
   def open(): Unit
   def requestClose(): Boolean
 
-  /** Has `owner` told once the handle is closed, at once if it already is. For whoever's `requestClose` began the close
-    * and returned false: a close has one owner, so one listener at most.
+  /** Registers `owner` to be notified once the handle finishes closing, or notifies it immediately if already closed.
+    * Intended for the caller whose `requestClose` started the close and returned `false`; at most one listener may be
+    * registered.
     */
   def onClosed(owner: CloseListener): Unit
   def claimWork(): Unit
   def releaseWork(): Unit
 
-/** A handle whose ops wait for it to be ready: it has the event sources that can listen for it, and the state it keeps
-  * for them and for the ops that wait. A handle whose ops never wait, as a file's are done off the workers, is a
-  * `BaseHandle` and no more.
+/** A handle whose operations wait for readiness, declaring the event source type that can monitor it and its
+  * per-direction readiness state. Handles whose operations never wait for readiness (such as files handled off-thread)
+  * only extend `BaseHandle`.
   */
 trait ReadinessHandle extends BaseHandle:
 
-  /** The event sources that can listen for this handle: its backend's workers, which take it as one of the handles they
-    * listen for (`EventSource.Handle`). An op that waits on the handle gets its listener back as one, and so can keep
-    * its time limit there.
+  /** The event source type that can listen for this handle (typically its backend's workers, which accept it as an
+    * `EventSource.Handle`). Waiting operations retrieve the listening source at this type so they can register their
+    * timeout on it.
     */
   type Source <: EventSource { type Handle >: ReadinessHandle.this.type }
 
-  /** What the handle keeps for the ops that wait for it to be readable, or to be writable, and for the event source
-    * that tells them when it is.
+  /** Returns the readiness state for reads (`read = true`) or writes (`read = false`), tracking waiting operations and
+    * the listening event source.
     */
   def readiness(read: Boolean): HandleReadiness[Source]
 
 trait BaseReadableHandle extends BaseHandle
 trait BaseWritableHandle extends BaseHandle
 
-/** Told that a handle's close is done, by whichever thread finished it. */
+/** Callback notified by whichever thread finishes closing a handle. */
 trait CloseListener:
   def handleClosed(): Unit
 
@@ -55,8 +56,8 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
 
   opaque type ClosePermit = Unit
 
-  /** does final cleanup of the handle and releases any associated resources. Returns true if the handle was closed,
-    * else a listener is required.
+  /** Performs final cleanup of the handle and releases its underlying resources. Returns `true` if the handle is now
+    * closed, or `false` if completion is asynchronous and requires a listener.
     */
   def cleanup()(using ClosePermit): Boolean
 
@@ -69,11 +70,12 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
       completeClose()
     closedSync
 
-  /** As the handle closes, before `cleanup`: what waits on it fails, for a handle that anything waits on. */
+  /** Called while closing, before `cleanup`, to fail any operations waiting on this handle. */
   protected[shareable] def releaseWaiters(): Unit = ()
 
-  /** Whoever waits for the close to be done: null until there is one, its owner while it waits, and `Closed` from when
-    * the close is done, whichever comes first. The owner is told exactly once, by whichever of the two comes second.
+  /** Tracks the close completion listener: `null` initially, the waiting `CloseListener` once registered, or `Closed`
+    * once closing finishes (whichever happens first). The listener is notified exactly once by whichever arrives
+    * second.
     */
   private val closeListener = AtomicReference[CloseListener | AbstractBaseHandle.Closed.type | Null](null)
 
@@ -99,7 +101,9 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
       case ClosedState | ClosingState => throw new ClosedChannelException()
       case UnenteredState             => throw new IOException("Handle is not open")
 
-  /** Work claimed is released even once the handle is closing: the last of it then closes the handle. */
+  /** Releases work claimed via `claimWork`, even if the handle is already closing; the last release on a closing handle
+    * finishes closing it.
+    */
   final def releaseWork(): Unit =
     if releaseClaimed() then
       given ClosePermit = ()
@@ -117,14 +121,14 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
       case ClosingState | ClosedState => throw new ClosedChannelException()
       case UnenteredState             => throw new IllegalStateException("Handle is not open")
 
-/** The readiness state of a handle whose ops wait for it, for a backend's handle classes to mix in beside what closes
-  * them: one `HandleReadiness` for reads and one for writes, which a close fails the waiters of.
+/** Mixin providing per-direction `HandleReadiness` state (one for reads, one for writes) for handles whose operations
+  * wait for readiness. Closing the handle fails all waiting operations.
   */
 trait AbstractReadinessHandle extends AbstractBaseHandle, ReadinessHandle:
 
-  /** Whether the ops that wait for this handle to be readable, or to be writable, take turns in a queue, as a
-    * listener's accepts and a datagram socket's receives and sends do, rather than one being allowed at a time, as of a
-    * stream's reads and of its writes. Asked once for each direction, as the handle is made: a constant.
+  /** Whether waiting operations for the given direction are queued in order (as for listener accepts and datagram
+    * receives/sends) rather than allowing only one waiter at a time (as for stream reads and writes). Queried once per
+    * direction during construction and must return a constant value.
     */
   protected def queuesWaiters(read: Boolean): Boolean = false
 
@@ -136,15 +140,16 @@ trait AbstractReadinessHandle extends AbstractBaseHandle, ReadinessHandle:
 
   final def readiness(read: Boolean): HandleReadiness[Source] = if read then reads else writes
 
-  /** Whether the handle accepts `op` as its waiter while `pending` is. By default one op waits in each direction, and a
-    * second is refused; one that has settled, whose performer has yet to clear it, is not waiting, and gives way.
+  /** Returns whether `op` may wait while `pending` is recorded as the current waiter. By default only one operation may
+    * wait in each direction; a waiter that has already settled (but has not yet been cleared by its performer) is no
+    * longer waiting and yields to the new operation.
     */
   protected[shareable] def acceptsWaiter(read: Boolean, op: ReadinessOp, pending: ReadinessOp | Null): Boolean =
     pending == null || pending.settled
 
-  /** An op has just begun to wait for the handle to be readable, or writable, with `listener` listening for it: for a
-    * handle whose listener may never learn that it is, which then has something else find out, and tell the listener
-    * (`EventSource.reportLater`). Called on the waiting op's thread, with no lock held.
+  /** Hook invoked when an operation begins waiting for readiness in the given direction with `listener` monitoring this
+    * handle. Used by handles whose readiness cannot be detected directly by `listener` and must be reported externally
+    * via `EventSource.reportLater`. Called on the waiting operation's thread with no lock held.
     */
   def waiterWaits(read: Boolean, listener: Source): Unit = ()
 
@@ -157,15 +162,15 @@ trait AbstractReadinessHandle extends AbstractBaseHandle, ReadinessHandle:
 
   private[shareable] final def forgottenBy(source: Source): Unit = source.forgetHandle(this)
 
-  /** How many times in a row the handle is reported ready with no op waiting before it gives up its listener. Until
-    * then an op that waits costs no system call; past it, the handle is taken to be one whose ops find it ready, for
-    * which the reports only wake the listener for nothing, and tie the handle's next wait to a worker that may by then
-    * be kept busy.
+  /** Maximum number of consecutive readiness notifications with no waiting operation before the handle detaches from
+    * its listener. Below this limit, waiting operations avoid re-registration syscalls; above it, the handle is treated
+    * as usually ready so idle notifications do not wake the listener unnecessarily or pin the next wait to a busy
+    * worker.
     */
   protected[io] def idleReportsLimit: Int = 16
 
-  /** Whoever waits fails, and then the listeners drop the handle, while its descriptor is still its own; what they
-    * registered with the kernel goes as the descriptor is closed.
+  /** Fails all waiting operations and detaches from readiness listeners while the descriptor is still owned by this
+    * handle; kernel registrations are removed when the descriptor is closed.
     */
   override protected[shareable] def releaseWaiters(): Unit =
     reads.failWaiters()

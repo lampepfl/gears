@@ -10,24 +10,24 @@ import java.nio.ByteBuffer
 import scala.util.Failure
 import scala.util.control.NonFatal
 
-/** An op that does its work when its handle is ready for it: tried at once by its performer and, if the handle was not
-  * ready, again by the worker whose event source reports that it is. A trait, so that both the ops performed again and
-  * again, a read or an accept, and those performed once, a connect, are such ops.
+/** Mixin for an operation driven by handle readiness: attempted immediately by the performer and, if not ready, retried
+  * by the worker whose event source reports readiness. Defined as a trait so both repeatable operations (e.g., reads,
+  * accepts) and single-use operations (e.g., connects) can share it.
   *
-  * Its `Source` is its handle's: the event sources that listen for the handle are where the op keeps its time limit.
-  * Nothing else ties the two types, so an op names its handle's type alone, and the handle says what listens for it.
+  * Its `Source` matches the handle's `Source` type, so operations register their timeout on the same event source
+  * listening for the handle.
   */
 trait ReadyWaiting extends AbstractTimerHeapOp, TimeoutOnWake, ReadinessOp {
 
-  /** Where its handle is listened for, which is one of its workers, and where its time limit is kept. */
+  /** Event source type listening for this operation's handle and tracking its timeout. */
   type Source <: EventSource
 
-  /** One attempt at the work, which must not block, with the handle's work claimed: how many bytes it moved, which may
-    * be none, as at the end of a stream, or `Blocked` if the handle was not ready, and nothing was done.
+  /** Performs one non-blocking attempt while holding a work claim on the handle. Returns a non-negative transfer count
+    * (including `0` at EOF) or `Moved.Blocked` if the handle was not ready.
     */
   protected def attempt(): Moved
 
-  /** Whether the op waits for the handle to be readable, rather than writable. */
+  /** Whether this operation waits for read readiness (`true`) or write readiness (`false`). */
   protected def isRead: Boolean
 
   final def handleClosing(): Unit =
@@ -60,11 +60,10 @@ trait ReadyWaiting extends AbstractTimerHeapOp, TimeoutOnWake, ReadinessOp {
       completeFromReady(result)
       moved
 
-  /** Does the work at once, which most often does it, or else waits for the handle's listener to find the handle ready
-    * and do it, for the handle to close, or for the op's time limit or cancel. The listener is `self`, the performer's
-    * worker, if the handle had none, and from then on whichever worker that was: it does the work and resumes the
-    * performer, which goes on from there on that worker. On a handle whose ops take turns, an op performed while others
-    * wait goes behind them without trying.
+  /** Attempts the operation immediately (the fast path) or waits for readiness, handle close, timeout, or cancellation.
+    * If the handle has no listener yet, `self` becomes its listener; whichever worker listens for the handle retries
+    * the work on readiness and resumes the performer on that worker. For queued handles, an operation arriving while
+    * other waiters are pending joins the queue without attempting work first.
     */
   protected final def performWhenReadyOn(handle: ReadinessHandle { type Source = ReadyWaiting.this.Source })(
       self: Source
@@ -100,7 +99,7 @@ trait ReadyWaiting extends AbstractTimerHeapOp, TimeoutOnWake, ReadinessOp {
       finally readiness.clearWaiter(this): Unit
 }
 
-/** A `ReadyWaiting` op that may be performed again and again, on the handle it was built with. */
+/** Repeatable `ReadyWaiting` operation bound to the handle `waitsOn`. */
 abstract class AbstractReadinessOp[H <: ReadinessHandle](protected val waitsOn: H)
     extends RepeatableAbstractTimerHeapOp,
       ReadyWaiting {
@@ -109,14 +108,14 @@ abstract class AbstractReadinessOp[H <: ReadinessHandle](protected val waitsOn: 
   final def performWhenReady(self: Source)(using Async): Unit = performWhenReadyOn(waitsOn)(self)
 }
 
-/** A read of a stream, whatever it reads into. */
+/** Base class for non-blocking stream read operations. */
 abstract class AbstractStreamReadOp[H <: BaseReadableHandle & ReadinessHandle](handle: H)
     extends AbstractReadinessOp[H](handle) {
 
-  /** Reads into `buf`, without blocking: what it read, the end of the stream, or that it would block. */
+  /** Non-blocking read into `buf`; returns bytes read, `Moved.EndOfStream`, or `Moved.Blocked`. */
   def _readHandle(handle: H, buf: ByteBuffer): Moved
 
-  /** As `_readHandle`, into `bufs` in order. */
+  /** Non-blocking scattering read into `bufs` in order; returns bytes read, `Moved.EndOfStream`, or `Moved.Blocked`. */
   def _readvHandle(handle: H, bufs: Array[ByteBuffer]): Moved
 
   protected final def isRead: Boolean = true
@@ -133,7 +132,7 @@ abstract class AbstractReadOp[H <: BaseReadableHandle & ReadinessHandle](handle:
   protected final def attempt(): Moved = _readHandle(handle, buf)
 }
 
-/** A scattering read: into `bufs` in order, each filled before the next is begun. */
+/** Scattering stream read filling `bufs` in order. */
 abstract class AbstractScatterReadOp[H <: BaseReadableHandle & ReadinessHandle](
     handle: H,
     bufs: Array[ByteBuffer]
@@ -150,9 +149,9 @@ abstract class AbstractScatterReadOp[H <: BaseReadableHandle & ReadinessHandle](
   protected final def attempt(): Moved = _readvHandle(handle, bufs)
 }
 
-/** A read into a buffer of `pool`'s, handed over through `into` as a `Received`. The buffer is taken for each attempt
-  * and given back by one that would block, so that a read which waits holds none: a pool with no buffer free refuses
-  * the read as it is attempted.
+/** Stream read into a buffer leased from `pool`, delivered via `into` as a `Received`. Leases a buffer for each attempt
+  * and returns it immediately if the attempt blocks, so waiting reads hold no pooled buffers; fails if the pool has no
+  * free buffer when an attempt runs.
   */
 abstract class AbstractPooledReadOp[H <: BaseReadableHandle & ReadinessHandle](
     handle: H,
@@ -181,14 +180,14 @@ abstract class AbstractPooledReadOp[H <: BaseReadableHandle & ReadinessHandle](
       read
 }
 
-/** A write to a stream, whatever it writes from. */
+/** Base class for non-blocking stream write operations. */
 abstract class AbstractStreamWriteOp[H <: BaseWritableHandle & ReadinessHandle](handle: H)
     extends AbstractReadinessOp[H](handle) {
 
-  /** Writes from `buf`, without blocking: what it wrote, or that it would block. */
+  /** Non-blocking write from `buf`; returns bytes written or `Moved.Blocked`. */
   def _writeHandle(handle: H, buf: ByteBuffer): Moved
 
-  /** As `_writeHandle`, from `bufs` in order. */
+  /** Non-blocking gathering write from `bufs` in order; returns bytes written or `Moved.Blocked`. */
   def _writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved
 
   protected final def isRead: Boolean = false
@@ -199,11 +198,11 @@ abstract class AbstractWriteOp[H <: BaseWritableHandle & ReadinessHandle](
     buf: ByteBuffer
 ) extends AbstractStreamWriteOp[H](handle) {
 
-  /** With nothing to write, the op is done, moving nothing. */
+  /** Completes immediately with `0` bytes moved if `buf` has no remaining bytes. */
   protected final def attempt(): Moved = if buf.hasRemaining() then _writeHandle(handle, buf) else Moved(0)
 }
 
-/** A gathering write: from `bufs` in order, each drained before the next is begun. */
+/** Gathering stream write draining `bufs` in order. */
 abstract class AbstractGatherWriteOp[H <: BaseWritableHandle & ReadinessHandle](
     handle: H,
     bufs: Array[ByteBuffer]

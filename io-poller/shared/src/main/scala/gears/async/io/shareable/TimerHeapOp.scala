@@ -33,16 +33,16 @@ object TimerHeapOp {
 
 trait TimerHeapOp extends WorkpoolScheduler.AsyncOp, WorkpoolScheduler.ReentrantOp {
 
-  /** Where this op's deadline or time limit can be kept: its backend's workers, whose timers its ops are. */
+  /** Timer source type that can hold this operation's deadline or timeout (its backend's workers). */
   type Source <: TimerHeap.TimerSource
 
-  /** Puts this op among `source`'s timers, and nothing more. For the op's own backend to define, which knows that its
-    * workers take its ops; everything else goes through `holdTimerOn`.
+  /** Registers this operation directly on `source`'s timer heap. Implemented by each backend; callers should use
+    * `holdTimerOn`.
     */
   def _holdTimer(source: Source): Unit
 
-  /** Puts the op, which has a deadline or a time limit, among `source`'s timers, where `clearTimeout` then takes it
-    * from: the only way an op goes on a heap.
+  /** Registers this timed operation on `source`'s timer heap so `clearTimeout` can later remove it; the sole entry
+    * point for adding an operation to a timer heap.
     */
   def holdTimerOn(source: Source): Unit
 }
@@ -56,11 +56,11 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     */
   def wakeup(resumedAt: Long): Outcome
 
-  /** Waits for the op's outcome, and returns or throws it. The wait is under the performer's own group, so a cancel
-    * ends it; what the cancel does to the op is then decided here, on the performer's own thread: if nothing has
-    * claimed the op it is settled as cancelled, and otherwise the performer waits on, under no group, for whoever
-    * claimed it, since the work was done, and returns that outcome. That cancel is not lost: the group stays cancelled.
-    * Nothing links the op itself to the group, so no other thread ever cancels it.
+  /** Waits for this operation's outcome and returns or throws it. The wait runs in the performer's cancellation group,
+    * so cancellation interrupts the wait and is handled on the performer's thread: if nothing has claimed the
+    * operation, it is settled as cancelled; otherwise, the performer waits uncancellably for the claim holder to finish
+    * and returns that outcome (the group remains cancelled). Because the operation is not linked directly to the group,
+    * no other thread cancels it.
     */
   def parkUntilSettled()(using async: Async): Unit = {
     exposed = true
@@ -81,25 +81,25 @@ abstract class AbstractTimerHeapOp private[shareable] ()
 
   // async state management
 
-  /** What a performer that is cancelled does to its op, as `parkUntilSettled` does it, which is the only way an op is
-    * cancelled: word is left for whoever has claimed the op, to see before it does the work, and the op is settled as
-    * cancelled if nobody has. Whether it was settled here.
+  /** Handles performer cancellation (as called by `parkUntilSettled`, the sole cancellation path): sets `_cancelLater`
+    * for any current claim holder to observe before doing work, and settles the operation as cancelled if unclaimed.
+    * Returns `true` if settled here.
     */
   private[io] final def cancelByPerformer(): Boolean =
     _cancelLater = true
     settleCancelled()
 
-  /** A cancel that came while the op was claimed, which whoever claimed it looks for before working. */
+  /** Flag set when cancellation arrives while the operation is claimed, checked by the claim holder before working. */
   @volatile private var _cancelLater: Boolean = false
 
-  /** Who may settle this performance: null while anyone may claim it, then the marker of whoever did, a firing timer, a
-    * ready handle, a close or a cancel. Only its holder settles the op.
+  /** Ownership marker for settling this submission: `null` while unclaimed, then set atomically to the claim marker
+    * (timer, readiness, close, work, or cancel). Only the claim holder may settle the operation.
     */
   private val claim = AtomicReference[AnyRef | Null](null)
 
-  /** Null, then the waiting performer's listener if it waits, then the outcome. Settling swaps the outcome in and takes
-    * the listener out as one step, so nothing of a performance is left to do once its outcome shows: a performer that
-    * sees it may leave, and perform the op again, with no lock to wait on.
+  /** Holds `null` initially, then the waiting performer's `Listener` while parked, and finally the `Outcome`. Settling
+    * atomically swaps in the outcome and extracts any listener, so once the performer sees an outcome it can exit and
+    * reuse the operation immediately without waiting on any lock.
     */
   private val result = AtomicReference[AnyRef | Null](null)
 
@@ -110,8 +110,8 @@ abstract class AbstractTimerHeapOp private[shareable] ()
 
   def settled: Boolean = outcomeOf(result.get()) != null
 
-  /** Forgets the last performance, for the next of a repeatable op. Each word is written only if it has to be: an op
-    * that was done as it was tried left them as they were.
+  /** Resets per-submission state before the next performance of a repeatable operation, skipping atomic writes for
+    * fields that remained untouched on fast-path completions.
     */
   protected def reset(): Unit = {
     exposed = false
@@ -121,31 +121,31 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     if result.get() != null then result.set(null)
   }
 
-  /** Gives the waiting performer its outcome, which resumes it. */
+  /** Delivers `result` to the waiting performer's listener to resume it. */
   private def tell(waiting: Listener[Outcome], result: Outcome): Unit =
     waiting.completeNow(result, this): Unit
 
-  /** Whether this performance may have been given to something that can settle it: a worker's heap, its handle as a
-    * waiter, or a close. The performer's alone to read and write.
+  /** Whether this submission may have been exposed to an external settler (timer heap, handle waiter, or close).
+    * Accessed only by the performer thread.
     */
   private var exposed = false
 
-  /** Whether this performance suspended its performer to wait for the op, which one done as it was tried did not. The
-    * performer's alone to read and write.
+  /** Whether this submission suspended its performer (false for fast-path completions). Accessed only by the performer
+    * thread.
     */
   private var waited = false
 
-  /** Whether this performance suspended its performer (see `waited`): for a loop that counts the ops that did not, as
-    * each of those left it no turn.
+  /** Returns whether the last submission suspended its performer (see `waited`), used by event loops to track
+    * consecutive non-suspending operations.
     */
   final def suspendedPerformer: Boolean = waited
 
-  /** Before the op is given to something that can settle it other than a heap, which `hasDeadline` tells of. */
+  /** Marks this submission as exposed to an external settler other than a timer heap (which `hasDeadline` tracks). */
   protected final def expose(): Unit = exposed = true
 
-  /** As the performer leaves. One that leaves with the op's outcome leaves nothing behind. One that leaves without,
-    * because something threw after the op was given to what could settle it, must not have it settled later, into the
-    * next performance: it claims the op itself, or waits for whoever already has.
+  /** Cleanup run when the performer exits. If exiting normally with an outcome, does nothing; if exiting abnormally
+    * after exposing the operation to an external settler, claims the operation or waits for the current claim holder to
+    * finish so a stale completion cannot race with a future submission.
     */
   protected final def leave()(using async: Async): Unit =
     if (exposed || hasDeadline) && outcomeOf(result.get()) == null then
@@ -166,7 +166,7 @@ abstract class AbstractTimerHeapOp private[shareable] ()
       true
     else false
 
-  /** For the holder of the claim: the outcome in, and the performer told if it waits. */
+  /** Called by the claim holder to publish `outcome` and resume the performer if it is waiting. */
   private def settle(outcome: Outcome): Unit =
     result.getAndSet(outcome) match
       case waiting: Listener[?] => tell(waiting.asInstanceOf[Listener[Outcome]], outcome)
@@ -188,14 +188,14 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     val outcome = outcomeOf(result.get())
     if outcome == null then None else Some(outcome)
 
-  /** One listener at a time, the performer's: registered if there is no outcome yet, and otherwise given it. */
+  /** Registers the single performer listener if no outcome is available yet, or completes it immediately otherwise. */
   final override def onComplete(k: Listener[Outcome]): Unit =
     if !result.compareAndSet(null, k) then
       val outcome = outcomeOf(result.get())
       if outcome == null then throw new IllegalStateException("Listener already registered")
       tell(k, outcome)
 
-  /** Best effort, as `Source` has it: whoever settles the op may already have taken the listener. */
+  /** Best-effort removal of listener `k` (a concurrent settler may already have taken it). */
   final override def dropListener(k: Listener[Outcome]): Unit = result.compareAndSet(k, null): Unit
 
   // end gears.async.Source implementation
@@ -205,7 +205,7 @@ abstract class AbstractTimerHeapOp private[shareable] ()
   // Both are written by the performer alone, one performance at a time, and read by whichever worker's heap holds the
   // op: volatile, with no lock, as each is read on its own, and a heap asks for the deadline with its own lock held.
 
-  /** The heap the op is on, if it is on one. */
+  /** The timer heap currently holding this operation, or `null`. */
   @volatile private var worker: TimerHeap.TimerSource | Null = null
 
   @volatile private var timeoutDeadline = -1L
@@ -216,7 +216,9 @@ abstract class AbstractTimerHeapOp private[shareable] ()
 
   def ownDeadline: Long = -1L
 
-  /** Whether `ownDeadline` means anything. It can't say so itself: a deadline that has passed may be negative. */
+  /** Whether `ownDeadline` is valid (`ownDeadline` itself cannot use a negative sentinel since `System.nanoTime()`
+    * values can be negative).
+    */
   protected def hasOwnDeadline: Boolean = false
 
   final override def hasDeadline: Boolean = hasOwnDeadline || timeoutDeadline >= 0
@@ -231,22 +233,21 @@ abstract class AbstractTimerHeapOp private[shareable] ()
 
   protected def completeFromCloseFire(result: Outcome): Unit = settleHolding(TimerHeapOp.CloseFired, result)
 
-  /** Claims the op for a worker that found its handle ready, or for its handle closing: as `claimAtDeadline`. */
+  /** Atomically claims the operation for readiness wakeup or handle close (analogous to `claimAtDeadline`). */
   final def claimAtReady(): Boolean = {
     claim.compareAndSet(null, TimerHeapOp.ReadyFired)
   }
 
   protected def completeFromReady(result: Outcome): Unit = settleHolding(TimerHeapOp.ReadyFired, result)
 
-  /** Claims the op for the thread that did its work elsewhere (see `WorkOffThread`): as `claimAtDeadline`. */
+  /** Atomically claims the operation for an off-thread work completion (see `WorkOffThread`). */
   protected final def claimAtWork(): Boolean = claim.compareAndSet(null, TimerHeapOp.WorkFired)
 
   protected final def completeFromWork(result: Outcome): Unit = settleHolding(TimerHeapOp.WorkFired, result)
 
-  /** Gives back a claim made with `claimAtReady`, the handle not having been ready after all: the op waits on, and can
-    * be claimed again. A cancel that came while it was claimed could not settle it, so it is settled as cancelled here
-    * instead: the performer, having left word in `_cancelLater`, tries the claim again itself, and whichever of the two
-    * sees the other's write gets it. Returns whether the op still waits.
+  /** Releases a `claimAtReady` claim when the handle was not actually ready, allowing future claims. If cancellation
+    * arrived while claimed (`_cancelLater`), attempts to re-claim and settle as cancelled (racing safely with the
+    * performer's own re-claim). Returns `true` if the operation is still waiting.
     */
   final def releaseReady(): Boolean = {
     if claim.get() ne TimerHeapOp.ReadyFired then throw new IllegalStateException("Did not claim work")
@@ -255,8 +256,8 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     outcomeOf(result.get()) == null
   }
 
-  /** Sets this performance's time limit, or none if `t` is negative. It says nothing of where the op waits: an op goes
-    * on a heap, if it has to, with `holdTimerOn`. With no limit now and none before there is nothing to write.
+  /** Sets this submission's timeout deadline, or clears it if `t < 0` (no-op if already unset). Does not register on a
+    * timer heap; use `holdTimerOn` for that.
     */
   final def setTimeout(t: Long): Unit =
     if t >= 0 || timeoutDeadline >= 0 then
@@ -269,8 +270,8 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     _holdTimer(source)
   }
 
-  /** Takes the op off its heap. The time limit stays until the next `setTimeout`: a firing still under way, which
-    * `parkUntilSettled` waits for, reads it to tell whether it is the limit that has passed.
+  /** Removes this operation from its timer heap. Leaves `timeoutDeadline` intact until the next `setTimeout` so an
+    * in-flight timer firing (which `parkUntilSettled` waits for) can still tell whether the timeout expired.
     */
   final def clearTimeout(): Unit =
     val w = worker
@@ -283,8 +284,8 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     if w != null then w.notifyDeadlineChange(this)
   }
 
-  /** Woken from the timer heap after provably entering on its deadline firing. (i.e. will not enter if already
-    * cancelled). Always runs holding the claim, as `TimerHeapOp.TimerFired`.
+  /** Called when the timer heap fires this operation's deadline (never called if already cancelled). Always runs while
+    * holding the `TimerHeapOp.TimerFired` claim.
     */
   final def timerWakeup(resumedAt: Long): Unit =
     val timeoutDeadline0 = timeoutDeadline

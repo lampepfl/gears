@@ -1,64 +1,63 @@
 package gears.async.io.shareable
 
-/** What one attempt at an op's work did, which must not block: it moved some bytes, or took some other count of what
-  * the op takes; it found the end of a stream, having moved nothing; or the handle was not ready, and nothing was done.
-  * One convention for every backend's calls and every op, in place of each call's own sentinels.
+/** Result of a single non-blocking I/O attempt: either a non-negative count of bytes/items transferred, `EndOfStream`
+  * (`0`), or `Blocked` (`-1`, handle not ready). Provides a uniform convention across all backends and operations
+  * instead of platform-specific sentinels.
   *
-  * The count is kept, not only that something was moved: a handle that learns from its event source how much there was
-  * knows from it when it has been drained, and so that the next op need not try (see `HandleReadiness.report`).
+  * Keeping the exact count (rather than just a boolean) lets a handle compare what was transferred against what the
+  * event source reported as available, detecting when it is drained so the next operation can skip a redundant attempt
+  * (see `HandleReadiness.report`).
   */
 opaque type Moved = Int
 
 object Moved:
 
-  /** The handle was not ready: the attempt did nothing, and the op waits. */
+  /** Sentinel indicating the handle was not ready (no work done; the operation must wait). */
   inline def Blocked: Moved = -1
 
-  /** The end of a stream: the attempt is done, having moved nothing. */
+  /** Sentinel indicating end-of-stream (attempt completed with zero bytes moved). */
   inline def EndOfStream: Moved = 0
 
-  /** `count` bytes, or things, moved: not negative. Of a read, none is the end of the stream. */
+  /** Constructs a `Moved` for a non-negative `count` of bytes or items transferred (for reads, `0` denotes EOF). */
   inline def apply(count: Int): Moved = count
 
-  /** As `apply`, of a count a call gives in more than an `Int` holds, as a vectored call does: held at the most an
-    * `Int` says, since wrapped it would say that nothing was moved, or that the handle was not ready. The bytes are
-    * moved whatever is said of them.
+  /** Like `apply`, for a `Long` count (e.g., from a vectored I/O call). Clamped to `Int.MaxValue` so overflow cannot
+    * wrap to `0` (`EndOfStream`) or a negative value (`Blocked`); the actual transfer is unaffected.
     */
   def of(count: Long): Moved = if count > Int.MaxValue then Int.MaxValue else count.toInt
 
   extension (moved: Moved)
 
-    /** Whether the handle was not ready. */
+    /** Returns `true` if the handle was not ready. */
     inline def isBlocked: Boolean = moved < 0
 
-    /** How much was moved, by an attempt that was not blocked. */
+    /** Number of bytes or items transferred by a non-blocked attempt. */
     inline def count: Int = moved
 
-/** What became of an op that was woken because its handle was reported ready (`ReadinessOp.readyWakeup`): its work was
-  * done, moving some count; the handle was not ready after all, and the op waits on, still claimed; or the op was
-  * settled without its work being done, as cancelled or failed. Made of what the attempt did (`Readiness.of`), or
-  * without one.
+/** Result of `ReadinessOp.readyWakeup` when an operation is woken by a readiness report: a non-negative transfer count
+  * if work succeeded, `Blocked` if the handle was not actually ready (operation stays claimed and waiting), or
+  * `SettledOtherwise` if the operation was already settled (e.g., cancelled or failed) without performing work.
   */
 opaque type Readiness = Int
 
 object Readiness:
 
-  /** The handle was not ready after all: the op is still claimed, and still the handle's waiter. */
+  /** The handle was not actually ready; the operation remains claimed and registered as a waiter. */
   inline def Blocked: Readiness = -1
 
-  /** The op was settled without its work being done. */
+  /** The operation was settled (e.g., cancelled or failed) without performing its work. */
   inline def SettledOtherwise: Readiness = -2
 
-  /** Of an attempt at the work: blocked if that was, and otherwise done, having moved what it moved. */
+  /** Converts a `Moved` attempt result into a `Readiness` result (`Blocked` or completed count). */
   inline def of(moved: Moved): Readiness = moved
 
   extension (readiness: Readiness)
 
-    /** Whether the handle was not ready after all. */
+    /** Returns `true` if the handle was not actually ready. */
     inline def isBlocked: Boolean = readiness == -1
 
-    /** Whether the work was done and took all of the `available` its handle was reported ready for, so that the handle
-      * has nothing more until it is reported again. Not at the end of a stream, where nothing was moved, since no
-      * report follows it; and never when more was available than a count holds, which errs towards trying again.
+    /** Returns `true` if work transferred at least `available` bytes, meaning the handle is drained until the next
+      * readiness report. Returns `false` at EOF (zero bytes moved, since no further report will follow) and when
+      * `available` exceeds `Int.MaxValue` (conservatively preferring another attempt).
       */
     inline def took(available: Long): Boolean = readiness > 0 && readiness >= available

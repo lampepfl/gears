@@ -19,10 +19,10 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
-/** A firing and a cancel race for an op: whichever claims it decides its outcome, and a listener gets that outcome. */
+/** Tests for `TimerHeapOp` claim/cancellation races and listener delivery. */
 class TimerHeapOpSuite extends SuspendingSuite {
 
-  /** A heap alone, as every platform has it, with nothing to guard it and nothing to wake. */
+  /** Minimal unsynchronized `BinaryTimerHeap` with no locking or wake-up notifications. */
   private class PlainHeap extends BinaryTimerHeap {
     type Timer = TimerOp
     protected def claimHeap(): Unit = ()
@@ -41,7 +41,7 @@ class TimerHeapOpSuite extends SuspendingSuite {
   private def receiver(received: Outcome => Unit): Listener[Outcome] =
     Listener((result, _) => received(result))
 
-  /** A listener whose performer has been cancelled, but which its source still holds. */
+  /** Test listener simulating a cancelled performer still registered with its source. */
   private val cancelled: Listener[Outcome] = new Listener[Outcome] {
     val lock: Listener.ListenerLock | Null = new Listener.ListenerLock {
       val selfNumber = 0L
@@ -56,16 +56,14 @@ class TimerHeapOpSuite extends SuspendingSuite {
     case _                       => false
   }
 
-  /** An op entered as its performer would. */
+  /** Executes `body` inside `timer.performWith`, simulating a normal performer entry. */
   private def entered[T <: CountingTimer](timer: T)(body: T => Async ?=> Unit): Unit =
     blocking(timer.performWith(body(timer)))
 
-  /** Cancels the op as its performer does when it is cancelled as it waits: nothing else cancels an op, which is linked
-    * to no group.
-    */
+  /** Cancels `timer` via `cancelByPerformer()`, matching the sole cancellation path for operations. */
   private def cancelAsPerformer(timer: CountingTimer): Unit = timer.cancelByPerformer(): Unit
 
-  /** Fires as the heap does: the op is claimed first, which a cancel that came before refuses. */
+  /** Fires `timer` as the timer heap would, claiming it first (returns `false` if already cancelled). */
   private def fire(timer: CountingTimer): Boolean = {
     val claimed = timer.claimAtDeadline()
     if claimed then timer.timerWakeup(System.nanoTime())
@@ -199,7 +197,8 @@ class TimerHeapOpSuite extends SuspendingSuite {
     blocking(intercept[IllegalStateException](timer.requestExit()))
   }
 
-  /** An op like a read: only a time limit puts it on the heap. */
+  /** Test operation without an intrinsic deadline (like a read): only an explicit timeout places it on the timer heap.
+    */
   private class LimitedOnly extends RepeatableAbstractTimerHeapOp, HeldOnOwnKind[LimitedOnly] {
     var worked = 0
     def wakeup(resumedAt: Long): Try[Unit] = {

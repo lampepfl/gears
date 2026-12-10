@@ -1,28 +1,28 @@
 package gears.async.io.shareable
 
-/** What a pool does about a worker that is kept from its tasks and its timers: it moves the tasks elsewhere if it can,
-  * and reports the worker either way.
+/** Starvation detection and mitigation for pool workers blocked from running their tasks and timers.
   *
-  * A worker runs its tasks one at a time, and comes to the next when the one it runs waits (in `perform`, or an
-  * `await`) or ends. A task that blocks its worker's thread, or computes on without yielding, keeps every other task of
-  * that worker waiting, with its timers and its handles' events. That is a mistake in the program. So that it does not
-  * hang the program where it need not, the pool gives the tasks waiting in that worker's inbox to a worker that is not
-  * kept, for as long as the first is; the worker's timers and the events of the handles it listens for can't be given
-  * away, and wait. And it tells whoever made the pool, through the handler the pool was given, which by default prints
-  * a warning (`printWarning`), saying whether tasks were moved. Tests give their pools one that fails them.
+  * Each worker runs tasks cooperatively, advancing to the next only when the current task suspends (in `perform` or
+  * `await`) or completes. A task that blocks the worker thread or runs CPU-bound code without yielding stalls all other
+  * tasks, timers, and handle readiness events assigned to that worker. To avoid unnecessary hangs, the pool migrates
+  * queued tasks from a stalled worker's inbox to a healthy worker while the stall persists (timers and handle readiness
+  * events remain bound to the worker and must wait), and invokes the pool's starvation handler—defaulting to
+  * `printWarning` on stderr, or a failure hook in tests.
   */
 object Starvation {
 
-  /** A worker kept from its tasks or its timers: its thread, for how long they had waited when it was noticed, and how
-    * many tasks were then moved from its inbox to another worker, which is none if only its timers waited, if every
-    * other worker was kept too, or if the pool has one worker.
+  /** Details of a detected worker stall: the stalled `worker` thread, how long (`keptNanos`) tasks or timers had been
+    * waiting when noticed, and `movedTasks` migrated to another worker (`0` if only timers were waiting, if all other
+    * workers were also stalled, or in a single-worker pool).
     */
   final class Report(val worker: Thread, val keptNanos: Long, val movedTasks: Int = 0) {
 
-    /** Whether tasks were moved to another worker, as those that come to this one will be while it is kept. */
+    /** Whether queued tasks were migrated to another worker (and incoming tasks will continue to be redirected while
+      * this worker remains stalled).
+      */
     def relieved: Boolean = movedTasks > 0
 
-    /** Where the worker's thread was when it was noticed, if the platform can say: empty otherwise. */
+    /** Stack trace captured from the stalled worker thread when detected, or empty if unavailable on this platform. */
     val stack: Array[StackTraceElement] =
       try worker.getStackTrace()
       catch case _: Throwable => new Array[StackTraceElement](0)
@@ -41,11 +41,11 @@ object Starvation {
     override def toString: String = message
   }
 
-  /** The threshold unless configured: 100 ms. */
+  /** Default starvation detection threshold (100 ms). */
   inline val DefaultThresholdMillis = 100L
 
-  /** The system property, and the environment variable read if it is not set, that give the threshold in milliseconds
-    * as the program starts. Zero or less turns the reports off.
+  /** System property (with environment variable fallback) setting the starvation threshold in milliseconds at startup.
+    * Values <= 0 disable starvation monitoring.
     */
   inline val ThresholdProperty = "gears.io.starvationThresholdMillis"
   inline val ThresholdVariable = "GEARS_IO_STARVATION_THRESHOLD_MILLIS"
@@ -62,18 +62,18 @@ object Starvation {
           DefaultThresholdMillis
   }
 
-  /** How long a worker may have tasks or due timers waiting, without beginning a turn, before it is reported: as
-    * configured when the program started (see `ThresholdProperty`), for every pool. Zero or less turns the reports off,
-    * and a pool then has no monitor.
+  /** Configured starvation threshold in nanoseconds (see `ThresholdProperty`), shared by all pools. A worker with
+    * waiting tasks or due timers that fails to start a new turn within this time is reported. Values <= 0 disable
+    * monitoring and omit the monitor thread.
     */
   val thresholdNanos: Long = {
     val millis = configuredMillis
     if millis > Long.MaxValue / 1_000_000L then Long.MaxValue else millis * 1_000_000L
   }
 
-  /** What a pool gives its reports to, on its monitor's thread, once each time a worker is kept. */
+  /** Callback invoked on the pool's monitor thread once per detected worker stall. */
   type Handler = Report => Unit
 
-  /** The handler of a pool given no other: a warning on standard error. */
+  /** Default starvation handler that prints a warning to standard error. */
   val printWarning: Handler = report => System.err.println(s"[gears] warning: ${report.message}")
 }

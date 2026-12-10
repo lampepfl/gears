@@ -9,7 +9,7 @@ import scala.util.Try
 
 abstract class AbstractMakeTimerOp(duration: FiniteDuration) extends RepeatableAbstractTimerHeapOp {
 
-  /** When this performance's `duration` is up: a timer counts from each submission. */
+  /** Deadline for the current submission of this timer (computed fresh on each submission from `duration`). */
   @volatile private var initialDeadline: Long = -1L
 
   override def onEntry(): Unit = {
@@ -25,8 +25,8 @@ abstract class AbstractMakeTimerOp(duration: FiniteDuration) extends RepeatableA
 
   override def ownDeadline: Long = initialDeadline
 
-  /** Whether this performance's time is up already, as a timer of no time's is: for a performer that then need not wait
-    * on a heap for it.
+  /** Returns `true` if this timer's deadline has already elapsed (e.g., zero duration), allowing the performer to skip
+    * registering it on a timer heap.
     */
   final def isDue: Boolean = initialDeadline - System.nanoTime() <= 0
 

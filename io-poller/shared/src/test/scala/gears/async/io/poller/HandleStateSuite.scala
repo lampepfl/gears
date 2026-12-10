@@ -16,8 +16,9 @@ import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.util.concurrent.atomic.AtomicInteger
 
-/** A handle's state and its count of claimed work, which share one word: work is claimed only while the handle is open,
-  * and a closing handle is closed once, by whoever releases the last of its work.
+/** Tests for `HandleState` and `HandleReadiness`: verifies that work can only be claimed while a handle is open, that
+  * closing completes exactly once when the last claimed work is released, and that readiness listeners behave
+  * correctly.
   */
 class HandleStateSuite extends munit.FunSuite, HandleStateFixtures {
 
@@ -82,8 +83,6 @@ class HandleStateSuite extends munit.FunSuite, HandleStateFixtures {
     late.onClosed(owner)
     assertEquals(told.get(), 2)
   }
-
-  /** An op as the handle sees it: `moves` is what its work does when it is woken. */
 
   test("a source starts listening once, however many ops wait, and again only after it was given up") {
     val handle = TestHandle()

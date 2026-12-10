@@ -7,8 +7,8 @@ import gears.async.Future
 import java.util.concurrent.CancellationException
 import scala.concurrent.duration.*
 
-/** Timers that complete as soon as they are scheduled, so that completion races the performer's wait for it, and
-  * submissions race each worker going to sleep.
+/** Stress tests with zero-delay timers so completion races with performer parking and submissions race with workers
+  * going to sleep.
   */
 class PoolStressSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds

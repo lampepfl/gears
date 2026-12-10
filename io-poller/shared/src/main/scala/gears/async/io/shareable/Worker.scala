@@ -8,39 +8,38 @@ import gears.async.io.shareable.WorkpoolScheduler.WorkerThread
 
 import scala.util.control.NonFatal
 
-/** One of a pool's workers: a thread with a heap of timers, an inbox of tasks, the futures it is about to resume, and
-  * an event source of its own, which its poller is. It turns for ever: firing the timers that are due, resuming what is
-  * ready, running its tasks, and then waiting on its poller for whichever comes first of an event, a deadline and a
-  * wake-up. When it has nothing to do it takes tasks from workers that have too many (`Inbox`).
+/** Single worker in a pool: a thread owning a timer heap, a task inbox, a local queue of continuations ready to resume,
+  * and a poller-backed `EventSource`. Its loop repeatedly fires due timers, resumes ready continuations, runs inbox
+  * tasks, and waits on its poller for the earliest of an I/O event, timer deadline, or wake-up. When idle, it steals
+  * tasks from overloaded workers (`Inbox`).
   *
   * @param handleOwner
-  *   what the handles opened on this worker belong to: its pool's, the same for each of the pool's workers.
+  *   the pool's shared `HandleOwner` owning all handles opened on this worker.
   */
 abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends TimerHeapImpl, EventSource {
 
-  /** The ops this worker performs: its pool's. */
+  /** The operation type performed by this worker's pool. */
   type Op <: TimerOp
 
-  /** Its pool's ops, and what its scheduler is asked to run later. */
+  /** Timers held in this worker's heap: pool operations and scheduled `DoAfter` runnables. */
   type Timer = Op | Worker.DoAfter
 
-  /** The tasks given to this worker that it has not come to yet, which a worker with nothing to do may take some of. */
+  /** Pending tasks submitted to this worker; idle workers may steal from it when surplus is declared. */
   private val inbox = new Inbox
 
-  /** Whether a wake-up for a task given from another thread is on its way and the worker has not yet begun the turn it
-    * brings: a task given meanwhile needs no wake-up of its own, as it is in the inbox before that turn drains it.
-    * Cleared by the worker as it begins a turn, before it looks at its inbox.
+  /** Coalesces cross-thread wake-ups: set when an external thread submits a task and cleared at the start of a turn
+    * before draining the inbox, so additional submissions in the meantime skip redundant wake-ups.
     */
   private val wakePending = new java.util.concurrent.atomic.AtomicBoolean(false)
 
-  /** Whether the worker has taken `task`, which it refuses once it has left `loop`. */
+  /** Submits `task` to this worker's inbox; returns `false` if the worker has already exited `loop`. */
   def submit(task: Runnable): Boolean = {
     inbox.add(task): Unit
     if wakePending.compareAndSet(false, true) then wake()
     !exited || !inbox.takeBack(task)
   }
 
-  /** A task from this worker's own thread: no wake-up, as the worker is running, and comes to its inbox in turn. */
+  /** Enqueues `task` from this worker's own thread without waking the poller. */
   private[shareable] def spawnLocal(task: Runnable): Unit = {
     // One task, or a pair, which most often work with each other, the worker comes to as soon as what it is running
     // lets go. A third behind them is worth another worker's while, and is what gets a thief called if what is
@@ -49,27 +48,26 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     if behindOthers then askForThief()
   }
 
-  /** For `thief`, a worker with nothing to do, on its own thread: a task of this worker's for it to run now, with half
-    * of what this one has to spare moved to its inbox, or null (see `Inbox.takeHalfInto`).
+  /** Called by idle worker `thief` on its own thread to steal half of this worker's surplus tasks into `thief.inbox`,
+    * returning one task to run immediately or `null` (see `Inbox.takeHalfInto`).
     */
   private[shareable] def takeHalfFor(thief: Worker): Runnable | Null = inbox.takeHalfInto(thief.inbox)
 
-  /** How many tasks this worker has for a thief to take half of, read from any thread. */
+  /** Thread-safe count of surplus tasks available for stealing from this worker. */
   private[shareable] def spare: Int = inbox.spare
 
-  /** How many turns the worker has begun. Read by the pool's starvation monitor, to tell a worker that is not coming to
-    * its inbox: written by the worker's thread only, and read there a look at a time, so it is not volatile.
+  /** Number of loop turns started by this worker, sampled by the starvation monitor to detect stalled workers. Written
+    * only by the worker thread (non-volatile, polled periodically).
     */
   private var turns = 0L
 
   private[shareable] def turnsBegun: Long = turns
 
-  /** Whether tasks wait in the inbox. */
+  /** Whether the inbox currently contains waiting tasks. */
   private[shareable] def hasQueued: Boolean = !inbox.isEmpty
 
-  /** Whether something waits for the worker's next turn that another thread can see: a task in its inbox, or a timer
-    * due at `now`. Events of its handles that its poller has not yet been asked for, and futures it is about to resume,
-    * can't be seen from outside it.
+  /** Returns whether this worker has externally visible pending work at `now` (queued inbox tasks or a due timer).
+    * Unpolled handle events and local `ready` continuations are not visible from other threads.
     */
   private[shareable] def hasWaiting(now: Long): Boolean =
     hasQueued || {
@@ -77,8 +75,8 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
       deadline >= 0 && deadline - now <= 0
     }
 
-  /** For the pool's starvation monitor, on its thread, this worker being kept from its inbox: the tasks there now are
-    * given to `other`, in their order. How many were. Its timers, and what it is about to resume, stay its own.
+  /** Called by the starvation monitor to migrate all queued inbox tasks from this stalled worker to `other` in FIFO
+    * order. Returns the number of tasks moved; timers and local `ready` continuations remain on this worker.
     */
   private[shareable] def moveQueuedTo(other: Worker): Int = {
     var moved = 0
@@ -96,18 +94,18 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     moved
   }
 
-  /** Set by the scheduler before the worker's thread starts: a task from another worker's inbox, or null. */
+  /** Hook installed by the scheduler before startup to steal a task from another worker's inbox, or return `null`. */
   private[shareable] var steal: () => Runnable | Null = () => null
 
-  /** Set by the scheduler before the worker's thread starts: wakes a worker that waits with nothing to do. */
+  /** Hook installed by the scheduler before startup to wake a parked idle worker. */
   private[shareable] var callThief: () => Unit = () => ()
 
-  /** Set by the scheduler before the worker's thread starts: whether a worker waits with nothing to do. */
+  /** Hook installed by the scheduler before startup reporting whether any idle worker is currently parked. */
   private[shareable] var thiefWaits: () => Boolean = () => false
 
-  /** With more futures to resume than a turn runs, and a worker with nothing to do: the newer half go where it takes
-    * them from, and it is woken. Each goes on there until its next op waits, which brings it back, as its handle is
-    * listened for here. Worker thread only.
+  /** Worker thread only: if `ready` exceeds `SharedBacklog` and an idle worker is parked, moves the newer half of ready
+    * continuations into `inbox` for stealing and wakes an idle worker. Migrated futures return naturally on their next
+    * waiting operation on a handle monitored here.
     */
   private def shareBacklog(): Unit =
     if ready.size > Worker.SharedBacklog && thiefWaits() then
@@ -122,10 +120,9 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
         i += 1
       askForThief()
 
-  /** Whether this worker has called for a thief this turn. Worker thread only. One is called for at most once a turn,
-    * when the worker is given a task it will not come to at once or ends a turn with tasks left over: so that what one
-    * worker can keep up with stays on it, and what it can't, or what waits behind a task that keeps it, is shared out a
-    * worker at a time.
+  /** Worker thread only: whether an idle worker has already been woken during this turn. At most one thief is woken per
+    * turn (when a backlog forms or tasks remain at turn end), keeping manageable load local while gradually spreading
+    * excess work.
     */
   private var thiefAsked = false
 
@@ -135,7 +132,7 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
       thiefAsked = true
       callThief()
 
-  /** Whether the worker is waiting, or about to, with nothing to do. */
+  /** Whether this worker is currently parked (or about to park) with no pending work. */
   @volatile private var parked = false
 
   private[shareable] def isParked: Boolean = parked
@@ -147,12 +144,12 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
       true
     else false
 
-  /** How many ops have been performed on this worker since it last began a turn or had a future yield: an op that waits
-    * ends the run of whoever performs it, so only ops done as they are tried add up. Worker thread only.
-    */
+  /** Worker thread only: count of consecutive non-suspending operations performed since the last turn or yield. */
   private var opsThisRun = 0
 
-  /** Whether the future performing an op now should yield first: every `OpBudget` ops without a turn between. */
+  /** Increments `opsThisRun` and returns `true` once `WorkpoolScheduler.OpBudget` is exceeded, signaling the caller to
+    * yield.
+    */
   private[shareable] def opBudgetSpent(): Boolean =
     opsThisRun += 1
     if opsThisRun > WorkpoolScheduler.OpBudget then
@@ -160,13 +157,13 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
       true
     else false
 
-  /** Worker thread only: makes `isEmpty` false for a poll that must not wait. */
+  /** Worker thread only: temporarily forces `isEmpty` to return `false` during a non-blocking poll. */
   private var pollOnly = false
 
-  /** Once set, the worker finishes its inbox and leaves `loop`. */
+  /** Set to request shutdown; the worker drains its inbox and exits `loop`. */
   @volatile private var stopped = false
 
-  /** Set as the worker leaves `loop`, for `submit` to take back a task that came too late for it. */
+  /** Set when the worker exits `loop` so concurrent `submit` calls can retract tasks submitted too late. */
   @volatile private var exited = false
 
   private[shareable] def stop(): Unit = {
@@ -179,39 +176,36 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
       val _ = suspension.resume(value)
     }
 
-  /** Worker thread only: continuations to run as soon as the listener resuming them has returned, ahead of the rest of
-    * the timers and the inbox. Declared before `thread`, which reads it from the moment it starts.
+  /** Worker thread only: continuations queued to resume immediately after the current listener returns, prioritized
+    * ahead of remaining timers and inbox tasks. Declared before thread startup.
     */
   private val ready = new java.util.ArrayDeque[Continuation[?, ?]]
 
   private[shareable] def resumeNext[T, R](suspension: Suspension[T, R], value: T): Unit =
     ready.addLast(Continuation(suspension, value))
 
-  /** The thread that drives this worker now: runs its loop, and so its tasks, its timers and its poller. Given by the
-    * scheduler as the pool starts, and again each time the one before steps out (`stepOut`).
+  /** The thread currently driving this worker's loop, timers, and poller. Set by the scheduler at startup and updated
+    * whenever the current driver steps out (`stepOut`).
     */
   @volatile private[shareable] var driver: WorkerThread | Null = null
 
-  /** Set by the scheduler before the worker is first driven: gives the worker another thread to drive it, as the
-    * calling thread, which drove it, steps out. Throws if there is none to be had.
+  /** Hook installed by the scheduler before startup to assign a replacement driver thread when the current driver steps
+    * out; throws if no replacement thread is available.
     */
   private[shareable] var handOver: () => Unit = () => throw new IllegalStateException("No thread to hand over to")
 
-  /** How many times the worker has been handed from one thread to the next. A thread's `loop` remembers the count it
-    * began at, and stops the moment it differs: by then another thread drives the worker, and everything of the
-    * worker's own, its inbox, its timers, what it is about to resume, is that thread's to touch.
+  /** Generation counter incremented each time this worker is handed off to a new driver thread. `loop` snapshots this
+    * value on entry and exits immediately if it changes, since another thread now owns all worker-local state.
     */
   private var drives = 0
 
-  /** For a future running on this worker's thread that is about to block the thread, as blocking code and a file's
-    * calls do: the thread stops being the worker's, and another takes the worker over, from where this one left it, so
-    * that the worker's other tasks, its timers and its handles' events go on meanwhile. Whether it did: if not, there
-    * was no thread to be had, and the caller is still on the worker.
+  /** Hands this worker off to a replacement driver thread before a running future blocks (e.g., for user blocking code
+    * or file I/O), allowing other tasks, timers, and handle events to continue unaffected. Returns `true` on success,
+    * or `false` if no replacement thread was available (in which case the caller remains on this worker).
     *
-    * From here on the calling thread is no worker's. It must touch nothing of this worker's but through what any thread
-    * may call, and the future it runs must not go on to its own code there: it comes back with `comeBack`, which
-    * suspends it and resumes it on the worker. As the future suspends, the thread returns into the `loop` it was
-    * running, which sees the worker has moved on, and leaves.
+    * Once stepped out, the calling thread no longer drives any worker and must only use thread-safe APIs. After the
+    * blocking call returns, the future must call `comeBack` to suspend and resume back on the worker; suspending
+    * unwinds the stepped-out thread into its old `loop`, which detects the changed `drives` generation and exits.
     */
   private[shareable] def stepOut(): Boolean = {
     val me = Thread.currentThread()
@@ -232,14 +226,12 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
           false
   }
 
-  /** Whether the worker has tasks to run or futures to resume besides the one its thread is running now. Worker thread
-    * only.
+  /** Worker thread only: whether there are other queued tasks or ready continuations besides the currently running one.
     */
   private[shareable] def hasOtherWork: Boolean = !inbox.isEmpty || !ready.isEmpty()
 
-  /** For a future whose thread stepped out of this worker (`stepOut`), once what blocked has returned: suspends the
-    * future, and resumes it on the worker, whichever thread drives it by then. Whatever the future's group says: it
-    * must not go on where it is.
+  /** Called by a future after `stepOut` once its blocking call has returned: uncancellably suspends and reschedules the
+    * future onto this worker (whichever thread now drives it) so user code never continues on the detached thread.
     */
   private[shareable] def comeBack()(using async: Async): Unit = {
     val worker = this
@@ -254,24 +246,22 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     async.withGroup(gears.async.CompletionGroup.Unlinked).await(back)
   }
 
-  /** Does the core work of performing an operation, when it returns the operation is guaranteed to have been processed.
-    */
+  /** Performs `op` on this worker; when this returns, the operation has completed (or thrown its failure). */
   def performOp(op: Op)(using Async): Unit
 
-  /** As a task of this worker's: the report is made on its thread, where its own are. */
+  /** Submits a readiness report as a task so it executes on this worker's thread. */
   override def reportLater(handle: Handle, read: Boolean): Unit =
     submit(() => handle.readiness(read).report(this, ReadinessOp.Unknown)): Unit
 
-  /** As a timer of this worker's. */
+  /** Creates a `DoAfter` timer scheduled on this worker's timer heap. */
   override protected def makeSchedule(nanos: Long, body: Runnable): Worker.DoAfter =
     Worker.DoAfter(this, TimerHeap.deadlineAfter(nanos), body)
 
   def isEmpty(): Boolean = inbox.isEmpty && ready.isEmpty() && !pollOnly
 
-  /** A worker outlives what it runs, as event loops do: it can't be replaced, and its timers and inbox would be lost
-    * with it. What a task throws, of any kind, is reported to the thread's uncaught exception handler, as it would be
-    * had it ended the thread, so that a program can install its own; by default that prints it. A fatal error also
-    * cancels the program (see `rootGroup`).
+  /** Runs `body` without letting exceptions kill the worker thread (which owns its timers and inbox). Any uncaught
+    * exception is forwarded to the thread's uncaught exception handler; fatal errors additionally cancel the program
+    * via `onFatal` (see `WorkpoolScheduler.rootGroup`).
     */
   private inline def guarded(inline body: Unit): Unit =
     try body
@@ -280,12 +270,12 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
         reportFailure(failure)
         if !NonFatal(failure) then onFatal(failure)
 
-  /** Set by the scheduler before the worker's thread starts: what a fatal error does beyond being reported. */
+  /** Hook installed by the scheduler before startup to handle fatal errors (cancelling the program). */
   private[shareable] var onFatal: Throwable => Unit = _ => ()
 
-  /** A worker whose poller has failed can't be told that its handles are ready: the ops waiting on them would wait for
-    * ever. Fatal to the program, as an error in a worker is: it is reported, and cancels the program (see `rootGroup`),
-    * which the worker stays for, as it still runs its tasks and fires its timers.
+  /** Handles permanent poller failure: without readiness events, waiting operations would hang forever, so the failure
+    * is reported and cancels the program via `onFatal` while this worker keeps running tasks and timers so the program
+    * can unwind.
     */
   override protected def pollerFailed(failure: Throwable): Unit = {
     reportFailure(failure)
@@ -299,8 +289,9 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     catch case _: Throwable => failure.printStackTrace()
   }
 
-  /** Has a budget so that tasks resuming each other can't keep the worker from its timers and inbox. Whether this
-    * thread still drives the worker after it: a future it ran may have had it step out (see `drives`).
+  /** Resumes up to a bounded batch of `ready` continuations so mutually resuming tasks cannot starve timers or the
+    * inbox. Returns `true` if this thread still drives the worker afterward (a resumed future may have called
+    * `stepOut`).
     */
   private def runReady(drive: Int): Boolean = {
     var readyBudget = 32
@@ -314,7 +305,9 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     true
   }
 
-  /** Each timer's waiter runs before the next timer leaves the heap, so that it can still move or cancel that one. */
+  /** Fires all timers due by `now`, resuming each waiter before popping the next timer so a resumed waiter can still
+    * cancel or update subsequent timers.
+    */
   private def fireTimers(now: Long, drive: Int): Boolean = {
     var timerBudget = 32
     while timerBudget > 0 do
@@ -339,9 +332,8 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     true
   }
 
-  /** Runs the worker on the calling thread, which the scheduler made its driver, until the worker stops for good, or
-    * until a future it runs has this thread step out of the worker (`stepOut`): from that moment the loop touches
-    * nothing more of the worker's, and returns as soon as that future lets go of the thread.
+  /** Main worker event loop on the current driver thread. Runs until the worker stops permanently or a running future
+    * steps out (`stepOut`), after which this thread touches no worker state and returns as soon as that future yields.
     */
   def loop(): Unit = {
     val drive = drives
@@ -384,7 +376,7 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
 
 object Worker {
 
-  /** How many futures a worker keeps to resume itself before it shares half of them with a worker that has nothing. */
+  /** Threshold of local `ready` continuations above which half are shared with an idle worker. */
   inline val SharedBacklog = 4
 
   final class DoAfter(val owner: Worker, val deadlineNow: Long, body: Runnable) extends TimerOp, Cancellable {
@@ -397,7 +389,7 @@ object Worker {
       owner.removeTimer(this): Unit
     }
 
-    /** called under the heap's lock when retrieved. If true then the heap now owns the claim for this timer. */
+    /** Called under the heap lock when due; returns `true` if not cancelled, granting the heap the claim to run it. */
     def claimAtDeadline(): Boolean = !cancelled
   }
 }

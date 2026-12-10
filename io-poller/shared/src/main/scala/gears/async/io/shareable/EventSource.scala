@@ -3,39 +3,38 @@ package gears.async.io.shareable
 import gears.async.Cancellable
 import gears.async.io.shareable.TimerHeap.TimerSource
 
-/** What reports that handles are ready, a worker's kqueue for one, as the handles and their ops know it. It is a source
-  * of timers too: an op that waits for a handle keeps its time limit where the handle is listened for, so that one
-  * thread both fires the limit and finds the handle ready.
+/** Reports handle readiness (for example, a worker's kqueue or epoll instance) to handles and their operations. It is
+  * also a `TimerSource`: an operation waiting on a handle registers its timeout on the same source listening for that
+  * handle, so one thread handles both readiness events and timeout expiration.
   */
 trait EventSource extends TimerSource {
 
-  /** The handles this source can listen for: its backend's. A handle names the sources that listen for it in turn
-    * (`ReadinessHandle.Source`), which must take it, so a source is never given a handle of another kind, and has no
-    * need to check.
+  /** The handle type this source can monitor (its backend's handle type). Each handle declares the compatible event
+    * source type via `ReadinessHandle.Source`, guaranteeing at compile time that a source is only given handles it
+    * supports.
     */
   type Handle <: ReadinessHandle
 
-  /** This source has become `handle`'s listener for reads, or for writes: from now on it reports each time the handle
-    * becomes ready, not for as long as it is, and at once if it is ready now. Called once for as long as it stays the
-    * listener, by the handle, from `HandleReadiness.registerWaiter`, on this source's own thread.
+  /** Starts monitoring `handle` for read (`read = true`) or write (`read = false`) readiness. From this point on, this
+    * source delivers edge-triggered readiness notifications (and notifies immediately if already ready). Called once
+    * while this source remains the listener, from `HandleReadiness.registerWaiter`, on this source's thread.
     */
   def startListening(handle: Handle, read: Boolean): Unit
 
-  /** This source is no longer `handle`'s listener for reads, or for writes: it stops reporting them. Called on this
-    * source's own thread, by the handle, from `HandleReadiness.report`.
+  /** Stops monitoring `handle` for read (`read = true`) or write (`read = false`) readiness. Called on this source's
+    * thread by the handle, from `HandleReadiness.report`.
     */
   def stopListening(handle: Handle, read: Boolean): Unit = ()
 
-  /** From any thread: has this source report `handle` ready, for reads or for writes, on its own thread, as it does
-    * what it finds ready itself. For a handle whose readiness something else must find out, where this source's own
-    * facility can't (see `AbstractBaseHandle.waiterWaits`). A source with no thread of its own to do it on does
-    * nothing.
+  /** Thread-safe: asks this source to report `handle` as ready for reads or writes on this source's own thread, just as
+    * if detected by its own poller. Used for handles whose readiness must be detected externally (see
+    * `AbstractReadinessHandle.waiterWaits`). No-op if this source has no thread of its own.
     */
   def reportLater(handle: Handle, read: Boolean): Unit = ()
 
-  /** From any thread: schedules to run `body` on this source's own thread once `nanos` have passed.
+  /** Thread-safe: schedules `body` to run on this source's own thread after `nanos` nanoseconds.
     *
-    * Cancellation before the scheduled time prevents the body from running.
+    * Cancelling before the scheduled time prevents `body` from running.
     */
   final def runAfter(nanos: Long, body: Runnable): Cancellable =
     val timer = makeSchedule(nanos, body)
@@ -46,133 +45,144 @@ trait EventSource extends TimerSource {
     */
   protected def makeSchedule(nanos: Long, body: Runnable): Timer & Cancellable
 
-  /** The run this source's pool is of: what the handles its ops open belong to, and what a handle is checked against as
-    * an op is performed here.
+  /** The `HandleOwner` of the run this source belongs to: handles opened by its operations are registered here, and
+    * operations verify handle ownership against it.
     */
   def handleOwner: HandleOwner
 
-  /** `handle` is closing: whatever this source keeps to find it by is dropped, before its descriptor is released. */
+  /** Notifies this source that `handle` is closing so any internal lookup state is removed before its descriptor is
+    * released.
+    */
   def forgetHandle(handle: Handle): Unit = ()
 }
 
-/** An op waiting for its handle to be ready, as the handle holds it and as an event source wakes it. */
+/** An operation waiting for handle readiness, as held by `HandleReadiness` and woken by an `EventSource`. */
 trait ReadinessOp:
 
-  /** Whether the op has its outcome, and so no longer waits, whether or not its performer has cleared it yet. */
+  /** Whether the operation already has an outcome and is no longer waiting, even if its performer has not yet cleared
+    * it.
+    */
   def settled: Boolean
 
-  /** Claims the op for the worker that found its handle ready. Only the handle calls it, from `HandleReadiness.report`,
-    * while the op is still its waiter and under the lock a performer clears it under: a performer can't leave, and the
-    * op be performed again, between the two.
+  /** Attempts to claim this operation for the worker reporting its handle ready. Called only by
+    * `HandleReadiness.report` while the operation is still registered and holding the same lock under which a performer
+    * clears it, preventing the performer from leaving and reusing the operation concurrently.
     */
   def claimAtReady(): Boolean
 
-  /** After `claimAtReady`, on the thread of the event source reporting the handle ready: tries the op's work again. It
-    * takes no claim on the handle's work for it: whoever calls it keeps a close from the handle meanwhile, a handle
-    * with one waiter by its lock for this direction, which a close waits on, and one with a queue of them by claiming
-    * the handle's work itself (see `HandleReadiness`). Returns how many bytes the work moved if that settled the op;
-    * `ReadinessOp.Blocked` if the handle was not ready after all, which leaves the op claimed, still the handle's
-    * waiter, to be released with `releaseReady`; or `ReadinessOp.SettledOtherwise` if the op was settled without doing
-    * the work, as cancelled or failed.
+  /** Called after `claimAtReady` on the reporting event source's thread to retry the operation's work. This method does
+    * not claim work on the handle itself—the caller prevents concurrent close (for `SingleWaiter` by holding the
+    * direction's lock, which close waits on; for `WaiterQueue` by claiming work on the handle directly). Returns the
+    * byte count moved if this settled the operation, `ReadinessOp.Blocked` if the handle was not actually ready
+    * (leaving the operation claimed and still registered until `releaseReady`), or `ReadinessOp.SettledOtherwise` if
+    * the operation was settled without performing work (e.g., cancelled or failed).
     */
   def readyWakeup(): Readiness
 
-  /** Gives the claim back: whether the op still waits. */
+  /** Releases the claim acquired by `claimAtReady`; returns `true` if the operation is still waiting. */
   def releaseReady(): Boolean
 
-  /** After `claimAtReady`, in place of `readyWakeup`: the op fails with `failure`, its work not tried. */
+  /** Called after `claimAtReady` instead of `readyWakeup` to fail the operation with `failure` without retrying work.
+    */
   def failReady(failure: Throwable): Unit
 
-  /** The handle is closing: the op fails as a closed channel's does. */
+  /** Notifies this operation that its handle is closing, failing it with a closed-channel error. */
   def handleClosing(): Unit
 
 object ReadinessOp:
 
-  /** For `HandleReadiness.report`: the source can't say how much the handle is ready for, or what it reported was not
-    * only that, the end of a stream or an error among it, which no later report follows.
+  /** Sentinel for `HandleReadiness.report` when the source cannot report how many bytes are available, or when the
+    * event also signals EOF or an error with no further reports to follow.
     */
   inline val Unknown = Long.MaxValue
 
-/** What a handle keeps, for reading or for writing, for the ops that wait for it to be ready and for the event source
-  * that says when it is. Its own monitor guards it, and a handle has one for each direction, so that a reader and a
-  * writer of one handle never wait on each other.
+/** Per-direction (read or write) readiness state for a handle, tracking waiting operations and the event source
+  * monitoring it. Each instance is guarded by its own monitor, and a handle has one per direction so readers and
+  * writers never contend on each other.
   *
-  * There are two kinds, as a handle's ops are of two kinds (see `ByteStreams`). A stream is read by one op at a time,
-  * and written by one: its readiness holds one waiter, and refuses a second (`SingleWaiter`). A listener's accepts and
-  * a datagram socket's receives and sends each take something whole, so any number may be performed at once, and they
-  * take turns: its readiness holds a queue of them, served in the order they came (`WaiterQueue`). A handle says which
-  * it has for each direction (`AbstractBaseHandle.queuesWaiters`).
+  * There are two implementations matching the two operation models (see `ByteStreams`):
+  *   - `SingleWaiter`: allows at most one waiting operation at a time and rejects a second (used for stream reads and
+  *     writes).
+  *   - `WaiterQueue`: queues concurrent waiting operations in FIFO order (used for listener accepts and datagram
+  *     receives/sends, where each operation processes a discrete item).
+  *
+  * Each handle selects the mode per direction via `AbstractReadinessHandle.queuesWaiters`.
   */
 sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
     protected val handle: AbstractReadinessHandle { type Source >: S },
     protected val read: Boolean
 ) {
 
-  /** The event source listening for the handle: the first an op waited on, and the same one for as long as ops go on
-    * waiting (see `AbstractBaseHandle.idleReportsLimit`), so that only it is woken for the handle.
+  /** The event source currently monitoring this handle: initialized to the first source an operation waits on and kept
+    * while operations continue waiting (see `AbstractReadinessHandle.idleReportsLimit`), so only this source is woken
+    * for the handle.
     */
   protected var listener: S | Null = null
 
-  /** Counts the listener's reports. */
+  /** Monotonic counter incremented on each readiness report from the listener. */
   @volatile protected var reports = 0
 
-  /** The tick at which the handle was last known drained, which is so now if it is still the tick: any other value, as
-    * it is to begin with and when a listener goes, means it is not known.
+  /** The `reports` tick at which the handle was last known to be drained (not ready). The handle is still known to be
+    * drained only if `drainedTick == reports`; any other value (initially or after detaching the listener) means its
+    * readiness is unknown.
     */
   @volatile protected var drainedTick = -1
 
-  /** Reports with no op waiting since one last was. */
+  /** Consecutive readiness reports received with no waiting operation. */
   private var idleReports = 0
 
-  /** No listener, so nothing would report the handle ready: whether it is drained is not known. */
+  /** Clears the drained state when no listener is attached, since no readiness reports will advance `reports`. */
   protected final def forgetDrained(): Unit = drainedTick = reports - 1
 
-  /** Counts the times the handle's listener reported it ready: read before an attempt, for `registerWaiter`. */
+  /** Current readiness report count; read before attempting work and passed to `registerWaiter`. */
   final def tick: Int = reports
 
-  /** Whether the handle is known to have nothing to read, or no room to write, as of `tick`, read just before. It is
-    * known from the last try that found it so, or from an op that took all a report was for, and only while a listener
-    * would report anything new, which moves the tick on.
+  /** Returns whether the handle is known to be drained (nothing to read or no room to write) as of a recently read
+    * `tick`. This holds when the previous attempt blocked or an operation consumed all reported bytes, and remains
+    * valid only while a listener is attached (any new readiness report advances `reports`).
     */
   final def drainedAt(tick: Int): Boolean = drainedTick == tick
 
-  /** Whether an op about to be performed, having read `tick` just before, waits without trying its work first: on a
-    * handle known to be drained, where the try could only find that out again, and on one with a queue while others are
-    * ahead of it, whose turn it is.
+  /** Returns whether an incoming operation (having just read `tick`) should wait immediately without attempting work
+    * first: `true` if the handle is known to be drained (retrying would just block again) or if other operations are
+    * already queued ahead of it.
     */
   def waitsWithoutTrying(tick: Int): Boolean
 
-  /** Makes `op` one of the handle's waiters, if the handle accepts it: what a handle accepts is its own to decide, and
-    * it refuses with an `IllegalArgumentException`. `tried` says whether the op tried its work after reading
-    * `sinceTick` and found the handle not ready. Returns the event source that listens for the handle, which is `self`
-    * if none did, and which this has then told to start listening; or null, with `op` not waiting, if the handle may be
-    * ready for all this knows, for the performer to look again: reported ready since `sinceTick`, or never tried.
+  /** Registers `op` as a waiter if the handle accepts it (otherwise throwing `IllegalArgumentException`). `tried`
+    * indicates whether `op` already attempted work after reading `sinceTick` and found the handle not ready. Returns
+    * the event source listening for the handle (attaching `self` and calling `startListening` if none was attached), or
+    * `null` (without registering `op`) if the handle may now be ready—either reported ready since `sinceTick` or never
+    * tried—signaling the caller to retry.
     */
   def registerWaiter(op: ReadinessOp, sinceTick: Int, tried: Boolean, self: S): S | Null
 
-  /** Whether `op` was one of the handle's waiters, and no longer is. Costs nothing for an op that is not. */
+  /** Removes `op` from this handle's waiters; returns `true` if it was registered. Fast-paths when `op` is not waiting.
+    */
   def clearWaiter(op: ReadinessOp): Boolean
 
-  /** `source` reports the handle ready, for `available` bytes to read or room to write, or `ReadinessOp.Unknown`. The
-    * waiters that can be claimed do their work here and now, on `source`'s thread, each no longer a waiter once that
-    * settles it; one that finds the handle not ready after all waits on. A handle reported ready time after time with
-    * no op waiting gives up its listener, which it tells to `stopListening`: the next op that waits makes its own
-    * worker the listener. A report from a source that is not the listener is ignored.
+  /** Handles a readiness report from `source` for `available` bytes (or `ReadinessOp.Unknown`). Claimable waiters retry
+    * their work immediately on `source`'s thread and are removed once settled; any waiter that still blocks stays
+    * registered. After too many consecutive reports with no waiters, the handle detaches from `source` via
+    * `stopListening`, allowing the next waiter's worker to become the listener. Reports from sources other than the
+    * current listener are ignored.
     */
   def report(source: EventSource, available: Long): Unit
 
-  /** For the handle's close: whoever waits fails. */
+  /** Fails all currently waiting operations when the handle closes. */
   private[shareable] def failWaiters(): Unit
 
-  /** Under the lock, as `self` is told to wait: `self` is the listener if there was none. Whether it is to start. */
+  /** Must be called under the lock: attaches `self` as the listener if none is set, returning `true` if the caller
+    * should invoke `startListening`.
+    */
   protected final def listenWith(self: S): Boolean =
     if listener == null then
       listener = self
       true
     else false
 
-  /** `self`, just made the listener, starts listening, outside the lock: it then reports the handle until it stops
-    * being one. If it can't, `undo` takes back, under the lock, what was done for the op that waited on it.
+  /** Calls `startListening` on the newly attached listener `self` outside the lock. If registration fails, runs `undo`
+    * under the lock to roll back the waiter registration and clears the listener.
     */
   protected final def startListening(self: S)(undo: => Unit): Unit =
     try handle.listenedForBy(self, read)
@@ -185,8 +195,8 @@ sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
         }
         throw failure
 
-  /** Under the lock: a report came with no op waiting. Whether that is one too many, and the listener is given up, for
-    * the caller to tell it to stop once out of the lock.
+  /** Must be called under the lock when a report arrives with no waiter. Returns `true` if `idleReportsLimit` was
+    * exceeded and the listener was cleared (the caller must then call `stopListening` outside the lock).
     */
   protected final def idleReport(): Boolean =
     val idle = idleReports + 1
@@ -197,31 +207,31 @@ sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
       forgetDrained()
     stop
 
-  /** Under the lock: a report found an op waiting. */
+  /** Must be called under the lock when a report finds a waiting operation; resets the idle report counter. */
   protected final def busyReport(): Unit = if idleReports != 0 then idleReports = 0
 
-  /** Whether `source` is the handle's listener. */
+  /** Returns whether `source` is currently listening for this handle. */
   final def listenedBy(source: EventSource): Boolean = synchronized(listener eq source)
 
-  /** The handle's listener now, or null. */
+  /** Returns the current listener, or `null` if none is attached. */
   final def currentListener: S | Null = synchronized(listener)
 
-  /** Whether an op waits on the handle now. */
+  /** Returns whether any operation is currently waiting on this handle. */
   def isWaitedOn: Boolean
 
-  /** For the handle's close: the listener drops the handle. */
+  /** Notifies the current listener (if any) to forget this handle when closing. */
   private[shareable] final def forgetListener(): Unit =
     val listening = synchronized(listener)
     if listening != null then handle.forgottenBy(listening.nn)
 }
 
-/** The readiness of a stream, for one direction: one op waits at a time. */
+/** Single-direction readiness state for a stream, allowing at most one waiting operation at a time. */
 private[shareable] final class SingleWaiter[S <: EventSource](
     handle: AbstractReadinessHandle { type Source >: S },
     read: Boolean
 ) extends HandleReadiness[S](handle, read) {
 
-  /** The op that waits. Read without the lock by `clearWaiter`, to find that it has nothing to do. */
+  /** The currently waiting operation, if any. Read without the lock in `clearWaiter` for a fast no-op check. */
   @volatile private var waiter: ReadinessOp | Null = null
 
   def waitsWithoutTrying(tick: Int): Boolean = drainedTick == tick
@@ -260,11 +270,10 @@ private[shareable] final class SingleWaiter[S <: EventSource](
         held
       }
 
-  /** The whole of it is under the one lock: the op is claimed while it is the waiter, does its work, and is the waiter
-    * no longer, with nothing else to take or to swap. The work is done with the lock held and no claim on the handle's
-    * work: a close, which begins by failing the waiters under this lock, waits for it, and a report that comes once the
-    * handle is closing does nothing. An op that takes all that was reported leaves the handle known to be drained until
-    * its next report.
+  /** Runs entirely under this monitor: claims the waiting operation, executes its work, and clears it as waiter.
+    * Because the lock is held during work (and close acquires this lock in `failWaiters`), no separate handle work
+    * claim is needed, and reports arriving after close begins are ignored. If the operation consumes all `available`
+    * bytes, the handle is marked drained until the next report.
     */
   def report(source: EventSource, available: Long): Unit = {
     var stopping: S | Null = null
@@ -292,20 +301,23 @@ private[shareable] final class SingleWaiter[S <: EventSource](
     if stopping != null then handle.noLongerListenedForBy(stopping.nn, read)
   }
 
-  /** Under the lock, which waits for a report's work that is under way, and after which no report does any. */
+  /** Fails the waiting operation under the lock, waiting for any in-flight `report` work to finish and preventing
+    * subsequent reports from running work.
+    */
   private[shareable] def failWaiters(): Unit =
     val op = synchronized(waiter)
     if op != null then op.handleClosing()
 }
 
-/** The readiness of a handle whose ops take turns, for one direction: a queue of the ops that wait, in the order they
-  * came. An op performed while others wait goes behind them without trying its work, so that none is overtaken; one
-  * that finds no queue tries at once, and waits at its head if the handle is not ready.
+/** Single-direction readiness state for handles whose operations take turns in FIFO order (listeners and datagram
+  * sockets). An operation arriving while others are waiting joins the back of the queue without attempting work first
+  * so it cannot overtake earlier waiters; if the queue is empty, it attempts work immediately and queues at the head if
+  * not ready.
   *
-  * A report serves the queue from its head, on the listener's thread, until the handle is not ready any more or no op
-  * waits. Unlike a stream's one waiter, the work is not done under the lock: other futures are joining and leaving the
-  * queue meanwhile, and an accept is a system call and a handle made. Each op is taken from the queue and claimed under
-  * the lock, and does its work outside it, with the handle's work claimed, which is what keeps a close away.
+  * Readiness reports serve the queue from the head on the listener's thread until the handle blocks again or the queue
+  * empties. Unlike `SingleWaiter`, work runs outside the lock (so concurrent futures can enqueue/dequeue, and accepts
+  * can perform syscalls and allocate handles); each operation is dequeued and claimed under the lock, then executed
+  * outside it while holding a handle work claim to prevent concurrent close.
   */
 private[shareable] final class WaiterQueue[S <: EventSource](
     handle: AbstractReadinessHandle { type Source >: S },
@@ -315,8 +327,8 @@ private[shareable] final class WaiterQueue[S <: EventSource](
   // Not `java.util.ArrayDeque`: see `RingDeque`.
   private val queue = new RingDeque[ReadinessOp]
 
-  /** The ops in the queue, and the one a report is serving, if any. Written under the lock; read without it to find
-    * that there is no queue to join, or to leave.
+  /** Number of operations in the queue plus the one currently being served by `report` (if any). Written under the
+    * lock; read without it for fast-path checks.
     */
   @volatile private var pending = 0
 
@@ -367,9 +379,9 @@ private[shareable] final class WaiterQueue[S <: EventSource](
         held
       }
 
-  /** Under the lock: the first op in the queue that can be claimed, claimed and out of the queue, still counted in
-    * `pending` as the one being served; null if there is none, or the handle is closing, whose close fails them. One
-    * that was settled otherwise, by its time limit or a cancel, and not yet cleared by its performer, is dropped.
+  /** Must be called under the lock: dequeues and claims the first claimable waiter (keeping it counted in `pending`
+    * while served), dropping any already-settled waiters (e.g., timed out or cancelled). Returns `null` if the queue is
+    * empty or the handle is closing (whose close fails remaining waiters).
     */
   private def takeClaimed(): ReadinessOp | Null =
     var taken: ReadinessOp | Null = null
@@ -380,8 +392,8 @@ private[shareable] final class WaiterQueue[S <: EventSource](
         else pending -= 1
     taken
 
-  /** `op`, claimed, does its work with the handle's work claimed: what `readyWakeup` returns. If the handle began to
-    * close since the op was claimed, it fails as the close fails the others.
+  /** Executes the claimed `op`'s work while holding a handle work claim, returning the result of `readyWakeup`. If the
+    * handle began closing after `op` was claimed, fails `op` with a closed-channel error instead.
     */
   private def serve(op: ReadinessOp): Readiness =
     val open =
@@ -426,7 +438,9 @@ private[shareable] final class WaiterQueue[S <: EventSource](
     if stopping != null then handle.noLongerListenedForBy(stopping.nn, read)
   }
 
-  /** Those in the queue fail. One a report is serving has the handle's work claimed, which the close waits for. */
+  /** Fails all operations currently in the queue. Any operation currently being served by `report` holds a handle work
+    * claim, which the close waits for.
+    */
   private[shareable] def failWaiters(): Unit =
     val waiting = synchronized(queue.toArray(new Array[ReadinessOp](_)))
     waiting.foreach(_.handleClosing())

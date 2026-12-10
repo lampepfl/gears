@@ -2,38 +2,40 @@ package gears.async.io.shareable
 
 import gears.async.Async
 
-/** An op of a backend whose event sources are `S`s: the workers of a pool, or the one event loop of a platform that has
-  * no threads. It is of one of the kinds below, which is what says how it is performed (`performOn`): so an op of no
-  * kind cannot be made, and what performs an op need not ask it what it is.
+/** An operation for a backend whose event sources have type `S` (either pool workers or a single-threaded event loop).
+  * Each operation extends one of the sub-traits below, which dispatches execution via `performOn` so performers do not
+  * need runtime type checks.
   */
 trait BackendOp[S <: EventSource] extends TimerHeapOp {
   type Source = S
 
-  /** Performs the op on `performer`, an event source of its backend's, as its kind is performed: when this returns the
-    * op is done, and if it throws, that is its failure.
+  /** Performs this operation on `performer`, an event source belonging to its backend. When this returns, the operation
+    * is complete; any exception thrown is its failure.
     */
   def performOn(performer: OpPerformer[S] & S)(using Async): Unit
 }
 
-/** The kinds of op a backend has. A backend's op is one of them, with the shared class that does its work; a backend
-  * whose platform does some work in a way of its own adds a kind for it beside these.
+/** Operation categories supported by shared backends. Each backend operation mixes in one of these traits alongside the
+  * shared implementation class that performs its work; backends with platform-specific execution models may define
+  * additional categories alongside these.
   */
 object BackendOp {
 
-  /** An op that waits for its handle to be ready, on the event source that listens for it (see `ReadyWaiting`). */
+  /** An operation that waits for its handle to become ready on the listening event source (see `ReadyWaiting`). */
   trait Readiness[S <: EventSource] extends BackendOp[S] {
     def performWhenReady(self: S)(using Async): Unit
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performWhenReady(performer)
   }
 
-  /** An op done as it is performed, with nothing to wait for (see `ImmediateOp`). */
+  /** An operation that completes immediately without waiting (see `ImmediateOp`). */
   trait Immediate[S <: EventSource] extends BackendOp[S] {
     def perform(owner: HandleOwner): Unit
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = perform(performer.handleOwner)
   }
 
-  /** An op whose work blocks (see `WorkOffThread`): done on the blocking pool's thread, on the performer's own, or on a
-    * worker's with the worker handed over, as its backend chooses (`OpPerformer.performBlocking`).
+  /** An operation whose work blocks (see `WorkOffThread`). Depending on the backend (`OpPerformer.performBlocking`), it
+    * runs on a blocking-pool thread, on the caller's thread, or in place on a worker thread after handing off the
+    * worker.
     */
   trait OffThread[S <: EventSource] extends BackendOp[S] {
     def performOffThread(worker: Worker & S)(using Async): Unit
@@ -42,31 +44,35 @@ object BackendOp {
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performer.performBlocking(this)
   }
 
-  /** A connect, which makes the handle it then waits on (see `AbstractConnectOp`). */
+  /** A connect operation, which creates a handle and then waits for the connection to complete (see
+    * `AbstractConnectOp`).
+    */
   trait Connect[S <: EventSource] extends BackendOp[S] {
     def performConnect(self: S)(using Async): Unit
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performConnect(performer)
   }
 
-  /** A timer or a deadline: an op that is nothing but its time on a heap (`OpPerformer.performTimed`). */
+  /** A timer or deadline operation whose only work is waiting on a timer heap (`OpPerformer.performTimed`). */
   trait Timed[S <: EventSource] extends BackendOp[S] {
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performer.performTimed(this)
   }
 
-  /** A close, which waits for the handle's work and its listeners to let go (see `AbstractCloseOp`). */
+  /** A close operation, which waits for in-flight work and readiness listeners on the handle to finish (see
+    * `AbstractCloseOp`).
+    */
   trait Close[S <: EventSource] extends BackendOp[S] {
     def performClose(self: S)(using Async): Unit
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performClose(performer)
   }
 }
 
-/** What performs a backend's ops, each as its kind is performed: an event source of the backend's, a worker of a pool
-  * or a platform's one event loop. What it does with an op that blocks is its backend's to say (`performBlocking`), as
-  * is anything else it does with a timer than wait for it.
+/** An event source (a pool worker or a platform's single event loop) that executes backend operations according to
+  * their category. Subclasses define how blocking operations run (`performBlocking`) and may override how timed
+  * operations are handled.
   */
 trait OpPerformer[S <: EventSource] { self: S =>
 
-  /** Does the work of an op that blocks, where this backend does it. */
+  /** Runs a blocking operation according to this backend's strategy. */
   protected[io] def performBlocking(work: BackendOp.OffThread[S])(using Async): Unit
 
   /** Waits for a timer or a deadline on this source's heap. */

@@ -35,26 +35,26 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     // A pool that has shut down refuses it: like a timer still pending, that waiter is never resumed.
     else nextWorker().submit(() => suspension.resume(arg)): Unit
 
-  /** A worker of this pool: one that performs its interface's ops. */
+  /** Worker type belonging to this pool and performing its operations. */
   type PoolWorker = Worker { type Op = WorkpoolScheduler.this.Op }
 
-  /** A worker of this pool, whose handles belong to `owner`. */
+  /** Creates worker `id` for this pool, with handles owned by `owner`. */
   def makeWorker(id: Int, owner: HandleOwner): PoolWorker
 
-  /** What this pool's run's handles belong to: its workers', and what closes the ones left open as it shuts down. */
+  /** Shared `HandleOwner` for this pool's run, passed to all workers and closed on shutdown. */
   private val handleOwner = new HandleOwner
 
   private val workerTicker = new java.util.concurrent.atomic.AtomicInteger(0)
   private val workerGroup: Array[PoolWorker] = Array.tabulate(workers)(makeWorker(_, handleOwner))
 
-  /** The worker of this pool that `thread` runs, or null: a worker's thread carries its worker, so this is no lookup by
-    * thread.
-    */
-  /** The platform thread running the caller, which is the caller's own unless something else carries it, as a JVM
-    * pool's workers may carry virtual threads.
+  /** The platform thread running the caller, which may differ from `Thread.currentThread()` when virtual threads run on
+    * pool workers.
     */
   protected def callerThread(): Thread = Thread.currentThread()
 
+  /** Returns the worker of this pool currently driven by `thread`, or `null` (stored directly on `WorkerThread`,
+    * avoiding a map lookup).
+    */
   protected final def workerOf(thread: Thread): PoolWorker | Null = thread match
     case thread: WorkpoolScheduler.WorkerThread =>
       val worker = thread.worker // null for a thread that has stepped out of its worker, or waits to be given one
@@ -63,14 +63,14 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
       else null // another pool's
     case _ => null
 
-  /** The group the program runs under (see `Backend.run`), which a fatal error in any worker cancels: the workers go
-    * on, as they must for the program to unwind, but nothing should be built on what a fatal error left behind.
+  /** Root `CompletionGroup` for the program (see `Backend.run`). Cancelled if any worker encounters a fatal error;
+    * workers continue running so the program can unwind cleanly.
     */
   val rootGroup: CompletionGroup = CompletionGroup()
 
   private val firstFatal = new java.util.concurrent.atomic.AtomicReference[Throwable | Null](null)
 
-  /** The first fatal error a worker met, or null. Whoever runs the program rethrows it once the program has ended. */
+  /** First fatal error encountered by any worker, or `null`. Rethrown by the runner once the program exits. */
   final def fatalFailure: Throwable | Null = firstFatal.get()
 
   private def failFatally(failure: Throwable): Unit = {
@@ -78,12 +78,12 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     rootGroup.cancel()
   }
 
-  /** The threads that have driven a worker, stepped out of it to block (`Worker.stepOut`), and are kept a while to
-    * drive another: the last to come is the first taken, as the likeliest to be warm. Guarded by its own monitor.
+  /** LIFO pool of spare threads that previously stepped out of a worker to block (`Worker.stepOut`) and are retained
+    * briefly to drive another worker (most recently used first for cache warmth). Guarded by its own monitor.
     */
   private val spares = new java.util.ArrayDeque[WorkpoolScheduler.WorkerThread]()
 
-  /** Gives `worker` a thread to drive it: a spare one, or a new one. */
+  /** Assigns a driver thread to `worker`, reusing a spare thread if available or starting a new one. */
   private def drive(worker: PoolWorker): Unit = {
     val spare = spares.synchronized(spares.pollLast())
     val thread = if spare != null then spare else new WorkpoolScheduler.WorkerThread(waitAsSpare)
@@ -96,8 +96,8 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
       thread.start()
   }
 
-  /** For a thread with no worker: waits to be given one. Whether it was: not if none needed it for
-    * `WorkpoolScheduler.SpareMillis`, or the pool has shut down, and the thread then ends.
+  /** Parks an unassigned spare thread until it receives a worker. Returns `true` if assigned, or `false` if idle for
+    * `WorkpoolScheduler.SpareMillis` or if the pool has shut down (in which case the thread exits).
     */
   private def waitAsSpare(thread: WorkpoolScheduler.WorkerThread): Boolean = {
     thread.setName("WorkpoolSchedulerSpare")
@@ -123,13 +123,11 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
   // Only now: a worker's thread started as the worker was made would run it before its subclass had its fields.
   workerGroup.foreach(drive)
 
-  /** Looks at the workers every half of `Starvation.thresholdNanos`, and finds starved one that has had tasks in its
-    * inbox, or a timer due, for that long without beginning a turn (see `Starvation`). The tasks in its inbox are moved
-    * to a worker that is not kept itself, if there is one, as are those that come after, at each look, for as long as
-    * it stays on that turn: a program that blocks a worker on what that worker was to run then goes on. Its timers and
-    * the events of its handles can't be moved, and wait for it. Whether or not anything was moved, the worker is
-    * reported to `onStarvation`, once for each time it is kept. A thread of its own, as the workers may all be the ones
-    * kept. Null, with no thread, if the reports are turned off.
+  /** Dedicated monitor thread polling workers every `Starvation.thresholdNanos / 2`. Any worker that has queued inbox
+    * tasks or a due timer for at least `Starvation.thresholdNanos` without starting a new turn is considered starved
+    * (see `Starvation`): its inbox tasks are migrated to a healthy worker on each check while the stall continues
+    * (timers and handle events cannot be migrated), and `onStarvation` is invoked once per stall. Runs on its own
+    * thread in case all workers are blocked; `null` if starvation monitoring is disabled.
     */
   private val starvationMonitor: Thread | Null =
     if Starvation.thresholdNanos <= 0 then null
@@ -184,9 +182,8 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     catch case _: InterruptedException => () // shut down
   }
 
-  /** Moves the tasks in `starved`'s inbox to the next worker that is neither `stuck` itself nor still on a turn it was
-    * `reported` for, which has nothing waiting only because it was relieved of it: how many, none if there is no such
-    * worker.
+  /** Migrates queued inbox tasks from `starved` to the next healthy worker (neither `stuck` nor still on a previously
+    * `reported` stalled turn). Returns the number of tasks moved, or `0` if no healthy worker is available.
     */
   private def relieve(starved: PoolWorker, stuck: Array[Boolean], reported: Array[Boolean]): Int = {
     val count = workerGroup.length
@@ -202,14 +199,14 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
   }
   if starvationMonitor != null then starvationMonitor.start()
 
-  /** The workers in turn: for what comes from outside them. */
+  /** Selects the next worker in round-robin order for work submitted from outside the pool. */
   protected final def nextWorker(): PoolWorker = {
     val index = Math.floorMod(workerTicker.getAndIncrement(), workerGroup.length)
     workerGroup(index)
   }
 
-  /** The same worker for the same `key`, with the keys spread over the workers: for a caller that is on no worker, and
-    * has something of its own to be told apart by.
+  /** Deterministically maps `key` to a worker (spreading keys across the pool) for callers not running on a worker
+    * thread.
     */
   protected final def workerFor(key: Long): PoolWorker = workerGroup(
     Math.floorMod(key, workerGroup.length.toLong).toInt
@@ -220,17 +217,15 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     if worker == null then throw new IllegalStateException("Current thread is not a worker")
     worker
 
-  /** The worker for an op, whose heap holds its deadline, and which fires it. An op that `tryPerform` completes must
-    * not be firing when it returns, which holds for the performer's own worker: only its thread fires its timers.
+  /** Selects the worker that performs an operation and holds its timeout deadline. When the caller runs on a worker
+    * thread, selecting that worker ensures timers cannot fire concurrently while the operation runs on it.
     */
   protected def selectWorker(): PoolWorker
 
   type Scheduler = this.type
 
-  /** An op that `tryPerform` completes is complete, whatever its state says: that state is neither read nor waited for.
-    * Any other is parked on, and its own outcome is the performance's, not what the wait made of it: a performer
-    * cancelled while a worker was already doing the op's work waits for that work and returns its outcome, as the work
-    * was done. Its cancel still holds, at its next `await`.
+  /** Performs `op` on `selectWorker()` with `timeoutMillis`, yielding first if the worker's non-suspending op budget is
+    * spent so continuously ready operations cannot starve other tasks, timers, or I/O events.
     */
   override def performWithin(op: Op, timeoutMillis: Long)(using Async): Unit = {
     op.performWith {
@@ -249,20 +244,19 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     }
   }
 
-  /** Whether the future performing an op on `worker` now should yield first (see `Worker.opBudgetSpent`): for a pool
-    * whose futures run on its workers, which is what the budget is for.
+  /** Returns whether the caller should yield before performing an operation on `worker` (see `Worker.opBudgetSpent`).
+    * Intended for pools whose futures run directly on worker threads.
     */
   protected def budgetSpent(worker: PoolWorker): Boolean = worker.opBudgetSpent()
 
-  /** Guards `execute` and `schedule`: work given to a pool that has shut down would never run. */
+  /** Set once shutdown begins so `execute` and `schedule` reject new work that would never run. */
   @volatile private var isShutDown = false
 
   private def checkRunning(): Unit =
     if isShutDown then throw new IllegalStateException("Scheduler has shut down")
 
-  /** Stops the workers and waits for them to finish what they are running, which may be the end of the program, as a
-    * worker resumes its waiters itself. Timers still pending never fire. Call once the program has finished, from
-    * outside the pool: a worker can't wait for itself.
+  /** Stops all workers, waits for them to finish in-flight work, and closes any remaining open handles. Pending timers
+    * do not fire. Must be called from outside the pool after the program completes (a worker cannot wait on itself).
     */
   final def shutdown(): Unit = {
     if workerOf(Thread.currentThread()) != null then
@@ -279,14 +273,13 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     }
   }
 
-  /** A task from one of this pool's workers stays with that worker, behind what it already has: what a future spawns is
-    * most often to do with what it is doing, its handles among it, and a handle is cheapest used from one thread. It is
-    * not tied there: a worker with nothing to do takes it (`stealFor`). A task from any other thread goes to the
-    * workers in turn.
+  /** Submits `body` to the current worker's inbox when called from a pool worker (preserving locality for related
+    * futures and handles, while remaining stealable via `stealFor`), or round-robin across workers from external
+    * threads.
     */
   override def execute(body: Runnable): Unit = runOnWorker(body)
 
-  /** Gives `body` to a worker to run, as `execute` does for a pool whose futures are its workers' tasks. */
+  /** Submits `body` to a pool worker (local worker if on one, otherwise round-robin). */
   protected final def runOnWorker(body: Runnable): Unit =
     checkRunning()
     val current = workerOf(callerThread())
@@ -294,9 +287,8 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     // The check alone can pass just before the workers leave.
     else if !nextWorker().submit(body) then throw new IllegalStateException("Scheduler has shut down")
 
-  /** A task for `thief`, which has nothing to do, to run now, with half of what the worker it came from had to spare
-    * moved to the thief's inbox: from the worker with the most to spare, so that a backlog is evened out whichever
-    * worker comes for it, or null.
+  /** Steals half of the surplus tasks from the worker with the largest backlog into `thief`'s inbox, returning one task
+    * for `thief` to run immediately or `null` if no worker has surplus tasks.
     */
   private def stealFor(thief: PoolWorker): Runnable | Null = {
     val count = workerGroup.length
@@ -329,7 +321,7 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
     false
   }
 
-  /** Wakes one worker that is waiting with nothing to do, if there is one, for it to take from `busy`. */
+  /** Wakes one parked idle worker (other than `busy`), if any, so it can steal work from `busy`. */
   private def wakeThief(busy: PoolWorker): Unit = {
     val count = workerGroup.length
     var i = 1
@@ -351,10 +343,10 @@ object WorkpoolScheduler {
   trait AsyncOp extends TimerOp {
     def setTimeout(timeoutMillis: Long): Unit
 
-    /** Suspends until the op is settled, and returns or throws its outcome. Only the op ends the wait: a performer that
-      * is cancelled as it waits settles the op at once as cancelled if no worker has claimed it, and otherwise waits on
-      * for the worker that claimed it, which should test for cancellation as soon as possible or resolve with a
-      * complete outcome. Nothing links the op itself to a group.
+    /** Suspends until the operation is settled and returns or throws its outcome. If the performer is cancelled while
+      * waiting, the operation is settled as cancelled immediately if unclaimed; otherwise the performer waits for the
+      * claim holder to finish (which checks for cancellation or delivers its completed outcome). The operation itself
+      * is never linked to a cancellation group.
       */
     def parkUntilSettled()(using Async): Unit
 
@@ -363,15 +355,15 @@ object WorkpoolScheduler {
 
   val SuccessUnit: Try[Unit] = Success(())
 
-  /** How many ops one worker performs between turns before the future performing the next yields. */
+  /** Maximum consecutive non-suspending operations a worker performs before the next operation yields. */
   inline val OpBudget = 64
 
-  /** How long a thread that stepped out of its worker is kept, with no worker to drive, before it ends. */
+  /** Idle timeout in milliseconds before an unassigned spare worker thread exits. */
   inline val SpareMillis = 60_000L
 
-  /** A thread that drives a worker, and carries it for whoever asks which worker the current thread is: null once it
-    * has stepped out of the worker to block (`Worker.stepOut`), and until it is given another. With no worker it waits
-    * to be given one (`spare`), and ends if that says none will come.
+  /** Thread that drives a `Worker` and stores a direct reference to it for fast lookup. `worker` becomes `null` after
+    * stepping out to block (`Worker.stepOut`) until reassigned; when unassigned it waits via `spare` and exits if
+    * `spare` returns `false`.
     */
   final class WorkerThread(spare: WorkerThread => Boolean) extends Thread {
     @volatile private[shareable] var worker: Worker | Null = null
@@ -391,18 +383,18 @@ object WorkpoolScheduler {
 
   trait ReentrantOp {
 
-    /** The op is linked to no group, here or as it waits: a cancel reaches it through its performer's wait, in
-      * `parkUntilSettled`.
+    /** Runs `fn` bracketed by `requestEntry()` and `requestExit()`. The operation is not linked to any cancellation
+      * group; cancellation is observed during `parkUntilSettled`.
       */
     inline final def performWith(inline fn: Async ?=> Unit)(using Async): Unit =
       requestEntry()
       try fn
       finally requestExit()
 
-    /** Aquires an entry permit. */
+    /** Acquires an entry permit. */
     def requestEntry()(using Async): Unit
 
-    /** Potentially resets the entry permit. */
+    /** Releases or resets the entry permit on exit. */
     def requestExit()(using Async): Unit
   }
 }
