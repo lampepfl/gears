@@ -20,7 +20,7 @@ import scala.concurrent.duration.*
 import scala.util.Success
 import scala.util.Try
 
-/** A timer whose work, once it is due, keeps its worker for `work` milliseconds, as real work would. */
+/** Test timer whose wakeup holds the worker thread for `work` milliseconds to simulate real work. */
 private[eventpolling] final class SlowOp(time: FiniteDuration, work: Long)
     extends AbstractMakeTimerOp(time),
       HeldOnOwnKind[SlowOp] {
@@ -60,7 +60,7 @@ private[eventpolling] final class SlowScheduler
   }
 }
 
-/** What a performer may rely on when it is cancelled from another worker than the one doing its op's work. */
+/** Tests cross-worker cancellation while another worker is executing an operation's work. */
 class OpPerformanceSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
 

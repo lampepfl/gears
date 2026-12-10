@@ -9,12 +9,12 @@ import scala.scalanative.unsigned.*
 
 import PosixErr.cError
 
-/** The file calls, which block for the disk: `pread`, `pwrite` and `fsync`, through posixlib's `@blocking` bindings, so
-  * that a collection need not wait for the disk either. For threads that may block, never a worker's.
+/** Blocking POSIX file I/O helpers (`pread`, `pwrite`, `fsync`) using posixlib's `@blocking` bindings so GC safepoints
+  * do not wait on disk I/O. Must only be called on threads permitted to block, never on an I/O worker thread.
   */
 object PosixFiles {
 
-  /** Fills `buf` from `fd` at `offset`, moving its position: the bytes read, 0 at the end of the file. */
+  /** Reads from `fd` at `offset` into `buf` (advancing its position). Returns bytes read, or `0` at EOF. */
   def readAt(fd: Int, buf: ByteBuffer, offset: Long): Int =
     NativeBuffer.staged(buf, copyIn = false, copyOut = true) { b =>
       val read = unistd.pread(fd, NativeBuffer.atPosition(b), b.remaining().toCSize, offset.toSize)
@@ -23,7 +23,7 @@ object PosixFiles {
       read.toInt
     }
 
-  /** Drains `buf` into `fd` at `offset`, moving its position: the bytes written. */
+  /** Writes from `buf` (advancing its position) to `fd` at `offset`. Returns bytes written. */
   def writeAt(fd: Int, buf: ByteBuffer, offset: Long): Int =
     NativeBuffer.staged(buf, copyIn = true, copyOut = false) { b =>
       val written = unistd.pwrite(fd, NativeBuffer.atPosition(b), b.remaining().toCSize, offset.toSize)

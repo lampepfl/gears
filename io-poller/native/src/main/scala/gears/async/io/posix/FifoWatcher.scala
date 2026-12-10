@@ -11,14 +11,13 @@ import scala.scalanative.posix.unistd
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
-/** Watches descriptors that kqueue cannot wait on, with `select`, on a thread of its own, started when the first is
-  * watched: on macOS a FIFO whose writer closes is reported to neither kqueue nor `poll`, though `select` reports it
-  * readable (as libuv's `uv__stream_try_select` works around it), and a regular file at its end never fires
-  * `EVFILT_READ`, where `select` reports it readable always. A handle with a read waiting on such a descriptor is
-  * watched as well as listened for, and its listener is told once `select` reports it readable, whichever comes first;
-  * a watch is one-shot, each owner's replacing its last, and one whose descriptor turns out to have bytes to read ends
-  * without a word, as those the kqueue reports. A descriptor is forgotten before it is closed, so that the number is
-  * not watched once reused.
+/** Background `select`-based watcher (lazily started on first use) for descriptors whose EOF `kqueue` does not report.
+  * On macOS, neither `kqueue` nor `poll` signals EOF when a FIFO's writer closes, whereas `select` reports it readable
+  * (matching libuv's `uv__stream_try_select` workaround).
+  *
+  * Watches are one-shot per owner (replacing any previous watch for that owner) and invoke `onReadable` only on EOF
+  * (when `select` sees readiness with no bytes available; actual data readiness is left to kqueue). Call `forget`
+  * before closing a descriptor so a reused fd is not watched spuriously.
   */
 private[io] object FifoWatcher {
 
@@ -29,8 +28,8 @@ private[io] object FifoWatcher {
   private var wakeWrite = -1
   private val started = new AtomicBoolean(false)
 
-  /** Tells `owner`, by `onReadable` on the watcher's thread, once `fd` is readable as `select` reports it, replacing
-    * `owner`'s watch of it if any. `onReadable` must not block: it hands the news to its reactor.
+  /** Registers a one-shot `select` watch on `fd` for `owner` (replacing any prior watch for `owner`), invoking
+    * `onReadable` on the watcher thread when EOF is detected. `onReadable` must not block.
     */
   def watch(fd: Int, owner: AnyRef, onReadable: () => Unit): Unit = {
     if !started.get() then start()
@@ -40,7 +39,7 @@ private[io] object FifoWatcher {
     }
   }
 
-  /** Stops watching `fd`, before it is closed. Nothing is done if the watcher never started. */
+  /** Removes any active watch on `fd` before it is closed (no-op if the watcher thread was never started). */
   def forget(fd: Int): Unit =
     if started.get() then
       lock.synchronized {
@@ -61,7 +60,7 @@ private[io] object FifoWatcher {
     }
   }
 
-  /** Wakes the thread to take the watches again. Under the lock; a full pipe already has it woken. */
+  /** Wakes the watcher thread to rebuild its `select` set (caller holds lock; ignores full wake pipe). */
   private def poke(): Unit = {
     val byte = stackalloc[Byte]()
     unistd.write(wakeWrite, byte, 1.toCSize): Unit
@@ -119,7 +118,7 @@ private[io] object FifoWatcher {
 @extern
 private object FifoSelect {
 
-  /** What `gears_select_readable` writes for a descriptor that is readable with no bytes to read. */
+  /** Return flag from `gears_select_readable` indicating readability with zero bytes available (EOF). */
   inline val Ended = 1
 
   @blocking // it waits, so a collection must not wait for it

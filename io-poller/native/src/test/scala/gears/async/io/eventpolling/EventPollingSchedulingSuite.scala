@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 import scala.util.Success
 
-/** What a resume may rely on: it happens promptly, but only once the listener resuming it has returned, as sources
-  * complete their listeners while holding locks and partway through changing their state.
+/** Tests worker scheduling semantics: resumptions run promptly after the resuming listener returns (never inline while
+  * locks or partial state transitions are held), plus starvation relief and in-place blocking handoff.
   */
 class EventPollingSchedulingSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
@@ -322,7 +322,7 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
     }
   }
 
-  /** The reports of starved workers made by the pool `body` runs its program on, with the handler it is given. */
+  /** Collects and returns all starvation reports emitted while running `body`. */
   private def reportsDuring(body: shareable.Starvation.Handler => Unit): List[shareable.Starvation.Report] = {
     val reports = new java.util.concurrent.ConcurrentLinkedQueue[shareable.Starvation.Report]
     body(report => reports.add(report): Unit)
@@ -525,9 +525,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
     }
   }
 
-  /** Performs blocking `body` from a future of a one-worker pool until it is done in place, on the thread that was the
-    * worker's, as it is when the worker has nothing else to run at that moment: the thread before, and the thread
-    * after.
+  /** Retries blocking `body` on a single-worker pool until it executes in place (when the worker has no other work);
+    * returns `(threadBefore, threadAfter)`.
     */
   private def blockingInPlace(io: Io[EventPollingOps.type])(body: () => Unit)(using Async): (Thread, Thread) = {
     var tries = 0

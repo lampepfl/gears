@@ -48,10 +48,10 @@ import gears.async.io.shareable.Worker
 import java.nio.ByteBuffer
 import scala.concurrent.duration.FiniteDuration
 
-/** An op of this backend's, of one of the kinds a backend has (see `BackendOp`). */
+/** Operation belonging to the Scala Native event-polling backend (see `BackendOp`). */
 sealed trait EventPollingOp extends BackendOp[EventPoller]:
 
-  /** A worker takes any op of this backend's among its timers (see `EventPoller.Timer`). */
+  /** Registers this operation on `worker`'s timer heap (see `EventPoller.Timer`). */
   final def _holdTimer(worker: EventPoller): Unit = worker.addTimer(this)
 
 sealed trait EventPollingReadinessOp extends EventPollingOp, BackendOp.Readiness[EventPoller]
@@ -165,9 +165,7 @@ private[eventpolling] final class EventPollingShutdownOutput(connection: EventPo
 
 // ---- Datagram sockets
 
-/** Opens a datagram socket of kind `kind`, bound to `local` and connected to `remote` where given, as the handle `make`
-  * makes of it.
-  */
+/** Opens a datagram socket of `kind`, optionally bound to `local` and connected to `remote`, wrapping it via `make`. */
 private[eventpolling] final class EventPollingOpenDatagram[D <: EventPollingDatagramSocket](
     local: SocketAddress | Null,
     remote: SocketAddress | Null,
@@ -188,7 +186,7 @@ private[eventpolling] final class EventPollingReceive[A <: AnyRef](
   def _receive(socket: EventPollingDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
     PosixDatagrams.receive(socket.fd, buf, from)
 
-/** Sends to `to`, or to the socket's peer if it is null, which a connected socket's send has it. */
+/** Sends a datagram packet to `to`, or to the connected peer when `to` is `null`. */
 private[eventpolling] final class EventPollingSend(
     socket: EventPollingDatagramSocket,
     bufs: Array[ByteBuffer],
@@ -241,7 +239,7 @@ private[eventpolling] final class EventPollingFileSync(file: EventPollingFile)
 
 // ---- Name resolution
 
-/** There is no `getaddrinfo` that does not block, so the lookup runs off the workers, the way libuv and tokio do it. */
+/** Blocking host resolution via POSIX `getaddrinfo`, executed off worker threads (as in libuv and Tokio). */
 private[eventpolling] final class EventPollingResolve(host: String, into: Slot[List[IpAddress]])
     extends AbstractResolveOp(host, into),
       EventPollingOffThreadOp:
@@ -251,7 +249,7 @@ private[eventpolling] final class EventPollingResolve(host: String, into: Slot[L
 
 // ---- FIFOs
 
-/** Opens the FIFO at `path`, without waiting for its other end, as the handle `make` makes of its descriptor. */
+/** Non-blocking open of the FIFO at `path` (without waiting for the peer end), wrapping its fd via `make`. */
 private[eventpolling] final class EventPollingOpenFifo[K <: EventPollingHandle](
     path: String,
     write: Boolean,

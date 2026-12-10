@@ -5,14 +5,13 @@ import scala.scalanative.posix.sys.resourceOps.*
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
-/** The process's limit on open descriptors, raised as the JVM raises its own (`-XX:+MaxFDLimit`, on by default): a
-  * shell's soft limit, 256 by default on macOS, is far below what a server's sockets need, and a server that reaches it
-  * fails its accepts with `EMFILE`. The soft limit goes up to the hard limit, or, where the kernel refuses that, as
-  * macOS does above its per-process maximum, to the highest power of two it takes. Done once, by the runner.
+/** Raises the process soft file-descriptor limit (`RLIMIT_NOFILE`), matching the JVM's default `-XX:+MaxFDLimit`
+  * behavior so servers do not hit `EMFILE` under low shell defaults (e.g., 256 on macOS). Raises the soft limit to the
+  * hard limit, or—when the kernel rejects that (as on macOS above `OPEN_MAX`)—to the highest accepted power of two.
   */
 private[io] object FileLimit {
 
-  /** The soft limit once raised, or as it was if it could not be. */
+  /** Resulting soft descriptor limit after attempting to raise it (evaluated once). */
   lazy val raised: Long = Zone.acquire { implicit z =>
     val limit = alloc[resource.rlimit]()
     if resource.getrlimit(resource.RLIMIT_NOFILE, limit) != 0 then -1L

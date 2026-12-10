@@ -5,33 +5,33 @@ import gears.async.Async
 
 import scala.scalanative.meta.LinktimeInfo
 
-/** The native backend, over the system's own event queue: kqueue on macOS and FreeBSD, epoll on Linux.
+/** Scala Native backend built on the OS event queue (`kqueue` on macOS/FreeBSD, `epoll` on Linux).
   *
-  * A program runs on a pool of workers (`EventPollingScheduler`), each with its own inbox, heap of timers and event
-  * poller (`EventPoller`), the one for the system the program is linked for (see `scheduler`). An op is performed on
-  * the worker of the thread performing it, whose heap holds its time limit. What it then does is its kind's:
+  * Programs run on a worker pool (`EventPollingScheduler`) where each worker owns a task inbox, timer heap, and
+  * platform `EventPoller` (selected at link time via `scheduler`). Operations run on the calling worker (which holds
+  * any timeout):
   *
-  *   - a read, a write, an accept, a connect or a datagram's send or receive is tried at once, and if its handle is not
-  *     ready waits for the poller of the worker that listens for that handle, which does the op's work and resumes the
-  *     performer. A stream allows one read and one write at a time; a listener's accepts and a datagram socket's sends
-  *     and receives take turns in a queue (see `HandleReadiness`);
-  *   - blocking code, a file's calls and name lookups, which block, are done on a thread of `BlockingPool`'s, and the
-  *     op is completed back on the performer's worker (see `WorkOffThread`);
-  *   - opening a listener, a datagram socket, a pipe or a FIFO, and shutting a connection down, are done as they are
-  *     performed.
+  *   - Readiness operations (stream reads/writes, accepts, connects, datagram sends/receives) are attempted
+  *     immediately; if not ready, they wait on the worker monitoring that handle, which retries the work when ready and
+  *     resumes the performer. Streams allow one read and one write at a time; accepts and datagram operations queue in
+  *     FIFO order (see `HandleReadiness`).
+  *   - Blocking operations (user blocking code, file I/O, DNS lookups) run off-thread on `BlockingPool` (or in place
+  *     after worker handoff) and complete back on the performer's worker (see `WorkOffThread`).
+  *   - Immediate operations (opening listeners, datagram sockets, pipes, or FIFOs; shutting down connections) execute
+  *     synchronously when performed.
   */
 object EventPollingBackend extends Backend {
   type Interface = EventPollingOps.type
 
   def pool(bufferSize: Int, buffers: Int): BufferPool = new NativePool(bufferSize, buffers)
 
-  /** Runs `program` on a pool of one worker for each processor, shutting it down afterwards. The program runs under the
-    * pool's group: a fatal error in a worker cancels it, and is thrown from here once it has unwound.
+  /** Runs `program` on a pool with one worker per processor and shuts the pool down afterward. Runs under the pool's
+    * root group: a fatal worker error cancels it and is rethrown once the program unwinds.
     */
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T =
     runOn(Runtime.getRuntime.availableProcessors, shareable.Starvation.printWarning)(program)
 
-  /** As `run`, on a pool of `workers` workers whose reports of starved workers go to `onStarvation`. */
+  /** Like `run`, with an explicit `workers` count and starvation report handler `onStarvation`. */
   private[io] def runOn[T](workers: Int, onStarvation: shareable.Starvation.Handler)(
       program: Io[Interface] ?=> Async.Spawn ?=> T
   ): T = {
@@ -39,8 +39,8 @@ object EventPollingBackend extends Backend {
     shareable.PoolRun(scheduler(workers, onStarvation))(program)
   }
 
-  /** The pool for the system the program is linked for: over epoll on Linux, and over kqueue anywhere else. Decided as
-    * the program is linked, so that the other's system calls are not in it.
+  /** Creates the platform scheduler (`EpollScheduler` on Linux, `KqueueScheduler` elsewhere), resolved at link time so
+    * the unused platform's syscalls are not linked.
     */
   private[io] def scheduler(workers: Int, onStarvation: shareable.Starvation.Handler): EventPollingScheduler =
     if LinktimeInfo.isLinux then new epoll.EpollScheduler(workers, onStarvation)

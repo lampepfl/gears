@@ -5,66 +5,60 @@ import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.io.IOException
 
-/** A worker's event source on Scala Native: the system's queue of events for the descriptors it is asked to watch,
-  * kqueue on macOS and FreeBSD (`KqueuePoller`) and epoll on Linux (`EpollPoller`). It is what this backend's handles
-  * are listened for by and what its ops wait on, whichever of the two the program was linked for.
+/** Base `EventSource` for Scala Native workers, backed by the platform event queue: `KqueuePoller` on macOS/FreeBSD and
+  * `EpollPoller` on Linux.
   *
-  * What the two have in common is here: which handle each descriptor is, and which of reading and writing it is watched
-  * for; how the worker waits, looking before it sleeps; what a wake-up does; and what becomes of a queue that fails. A
-  * poller says how its queue is told to watch a descriptor (`watch`), looked at and waited on (`lookNow`,
-  * `lookBeforeWaiting`, `waitFor`), what each event it gave says (`report`), and how it is woken and closed (`trigger`,
-  * `closeQueue`).
+  * Implements the shared machinery for mapping file descriptors to handles, tracking watched directions, polling before
+  * blocking, wake-ups, and permanent poll failure handling. Concrete subclasses supply OS-specific queue operations:
+  * `watch`, `lookNow`, `lookBeforeWaiting`, `waitFor`, `report`, `trigger`, and `closeQueue`.
   */
 trait EventPoller extends PoolSource {
 
-  /** Its timers include every op of this backend's: the worker it is part of takes its pool's ops. */
+  /** Timer type including all native event-polling operations. */
   type Timer >: EventPollingOp <: TimerOp
 
-  /** It listens for this backend's handles that are waited for, each of which has a descriptor. */
+  /** Waitable handle type backed by an OS file descriptor. */
   type Handle = EventPollingWaitable
 
   // ---- what a poller says of its queue
 
-  /** What the queue is called, in what is said of its failures. */
+  /** Human-readable queue name (e.g., `"kqueue"` or `"epoll"`) used in error messages. */
   protected def queueName: String
 
-  /** Has the queue watch `fd` for the directions `after`, where it watched it for `before`: `EventPoller.Read`,
-    * `EventPoller.Write`, both or neither. One direction comes or goes at a time. The watch is edge-triggered, and
-    * reports a descriptor that is ready as it begins. `certain` is whether a failure is to be thrown: taking a watch
-    * off a descriptor that may have closed, which took the watch with it, is done as far as it can be.
+  /** Updates edge-triggered monitoring of `fd` from bitmask `before` to `after` (`EventPoller.Read`,
+    * `EventPoller.Write`, both, or `0`; one direction changes per call), reporting immediately if already ready. If
+    * `certain` is `true`, throws on error; if `false` (e.g., removing a watch from a descriptor that may already have
+    * closed), operates best-effort.
     */
   protected def watch(fd: Int, before: Int, after: Int, certain: Boolean): Unit
 
-  /** Looks at the queue without waiting, for a worker with work left, which must not be kept: how many events. */
+  /** Polls the queue without blocking (used when the worker still has pending work). Returns the event count. */
   protected def lookNow(): Int
 
-  /** Looks at the queue for a worker about to wait: how many events. `lookNow`, unless the queue has a cheaper way to
-    * catch what is on its way than a wait that puts the thread to sleep.
+  /** Pre-sleep poll called just before blocking; returns the event count. Defaults to `lookNow`, but subclasses may
+    * override with a brief spin or cheaper check if beneficial.
     */
   protected def lookBeforeWaiting(): Int = lookNow()
 
-  /** Waits on the queue for at most `timeout` nanoseconds, or until there is something if that is negative: how many
-    * events.
-    */
+  /** Waits on the queue for up to `timeout` nanoseconds (or indefinitely if negative). Returns the event count. */
   protected def waitFor(timeout: Long): Int
 
-  /** What the `index`th event of the last look or wait says, by `dispatch`. A wake-up says nothing. */
+  /** Dispatches the event at `index` from the last poll via `dispatch` (ignoring internal wake-up events). */
   protected def report(index: Int): Unit
 
-  /** Makes a wait on the queue return, from any thread. */
+  /** Thread-safe: wakes a thread blocked in `waitFor`. */
   protected def trigger(): Unit
 
-  /** Closes the queue, and what the poller opened beside it. */
+  /** Closes the event queue and any auxiliary wake-up descriptors. */
   protected def closeQueue(): Unit
 
   // ---- the worker's heap of timers
 
-  /** Whether the worker's heap of timers is being edited (see `TimerHeapImpl.claimHeap`). */
+  /** Spin-lock flag guarding this worker's timer heap (see `BinaryTimerHeap.claimHeap`). */
   private val heapClaimed = new java.util.concurrent.atomic.AtomicBoolean(false)
 
-  /** A flag, taken with one atomic operation and given up with another: a thread that finds it taken, which is rare, as
-    * nearly every edit is the worker's own, tries again at once a few times, the edit being a few instructions long,
-    * and then gives way between tries, in case whoever holds it is not running.
+  /** Acquires `heapClaimed` with a single CAS; under rare contention (almost all accesses are from the worker thread),
+    * spins briefly for short critical sections before yielding between retries.
     */
   protected final def claimHeap(): Unit =
     if !heapClaimed.compareAndSet(false, true) then
@@ -77,23 +71,21 @@ trait EventPoller extends PoolSource {
 
   // ---- the handles listened for
 
-  /** Guards `handles` and `watched`, and the watches they describe: a direction is listened for, or given up, from
-    * whichever thread first waits on a handle or closes it, and two for one descriptor must not cross.
+  /** Guards `handles`, `watched`, and OS watch updates so concurrent registration, removal, and close for the same
+    * descriptor are serialized.
     */
   private val handlesLock = new Object
 
-  /** The handle this listens for, by descriptor number, which is all an event names. The waiters are the handle's own.
-    * Read by the worker's thread without the lock: all it can miss is that a close has just taken one out, and a closed
-    * handle has no waiter.
+  /** Maps file descriptor numbers to monitored handles. Read lock-free on the worker thread; racing with close can only
+    * observe a closing handle, which has no active waiters.
     */
   @volatile private var handles = new Array[EventPollingWaitable | Null](64)
 
-  /** The directions each descriptor is watched for. Under the lock. */
+  /** Per-descriptor bitmask of currently watched directions (`Read`/`Write`). Guarded by `handlesLock`. */
   private var watched = new Array[Byte](64)
 
-  /** Has the queue report `handle` each time it becomes readable, or writable, and at once if it is now: a watch added
-    * once and left until the handle closes, when the system takes it with the descriptor, or gives this listener up
-    * (`stopListening`). An op that waits meanwhile costs no system call.
+  /** Registers an edge-triggered watch for `handle` in the given direction (reporting immediately if already ready).
+    * Stays registered until `stopListening` or descriptor close so subsequent waits need no syscalls.
     */
   override final def startListening(handle: EventPollingWaitable, read: Boolean): Unit = {
     val fd = handle.fd
@@ -111,7 +103,7 @@ trait EventPoller extends PoolSource {
     }
   }
 
-  /** Takes the direction's watch off, and the handle from `handles` with its last. */
+  /** Removes the watch for the given direction and clears `handles(fd)` once neither direction is watched. */
   override final def stopListening(handle: EventPollingWaitable, read: Boolean): Unit = {
     val fd = handle.fd
     handlesLock.synchronized {
@@ -124,7 +116,7 @@ trait EventPoller extends PoolSource {
     }
   }
 
-  /** Before the handle's descriptor is released, so that its number, another handle's next, never finds this one. */
+  /** Removes `handle` from `handles` before its fd is closed so a future reused fd cannot match this handle. */
   override final def forgetHandle(handle: EventPollingWaitable): Unit = {
     val fd = handle.fd
     handlesLock.synchronized {
@@ -134,10 +126,8 @@ trait EventPoller extends PoolSource {
     }
   }
 
-  /** `fd` became ready: its handle's waiter does its work, or, finding it not ready after all, waits on for the next
-    * time. With no waiter the handle only counts it, for an op that is about to wait (see
-    * `HandleReadiness.registerWaiter`), and to give this listener up once that has happened too often. `available` is
-    * how much it is ready for, where the queue says, or `ReadinessOp.Unknown`.
+  /** Dispatches a readiness event for `fd` to its handle's `HandleReadiness.report`, passing `available` bytes (or
+    * `ReadinessOp.Unknown` when unknown).
     */
   protected final def dispatch(fd: Int, read: Boolean, available: Long): Unit = {
     val current = handles
@@ -147,12 +137,10 @@ trait EventPoller extends PoolSource {
 
   // ---- waking, failing and closing
 
-  /** Set before the queue is closed, which the worker does as it leaves its loop. */
+  /** Marked `true` right before closing the queue when the worker exits its loop. */
   @volatile private var closed = false
 
-  /** A worker that has left has nothing to wake, and a `wake` racing its `close` may find the queue gone: neither is a
-    * failure. Should its descriptor have been reused by then, the worst this does is wake another once.
-    */
+  /** Wakes the worker (or unparks it if the queue was given up). Ignores errors if `wake` races with `close`. */
   final def wake(): Unit =
     if hasGivenUp then wakeWaiting()
     else if !closed then
@@ -162,13 +150,12 @@ trait EventPoller extends PoolSource {
         // The queue is failing: its worker is then between polls, not waiting in one, or is about to give it up.
         case _: IOException => wakeWaiting()
 
-  /** Polls that have failed since one last succeeded. Worker thread only. */
+  /** Consecutive failed poll attempts since the last successful poll (worker thread only). */
   private var pollFailures = 0
 
-  /** A poll failed, other than by being interrupted. A queue that fails is not something to recover from by trying for
-    * ever, which would keep the worker turning at full speed and its ops waiting: after a few attempts, a little apart
-    * in case the failure passes, it is given up and its owner told (`pollerFailed`), once. Nothing is rebuilt: what
-    * broke it, most likely its descriptor closed from elsewhere, is a bug to be seen, not papered over.
+  /** Handles a non-`EINTR` poll failure. Retries up to `PollAttempts` times with brief backoff for transient failures,
+    * then gives up permanently via `giveUp` / `pollerFailed` rather than spinning forever or silently rebuilding a
+    * corrupted queue.
     */
   private def pollFailed(failure: IOException): Unit = {
     pollFailures += 1
@@ -219,10 +206,10 @@ trait EventPoller extends PoolSource {
 
 object EventPoller {
 
-  /** The directions a descriptor is watched for, as bits. */
+  /** Bit flags for watched directions on a file descriptor. */
   inline val Read = 1
   inline val Write = 2
 
-  /** How many polls may fail one after another before the queue is given up. */
+  /** Maximum consecutive poll failures before permanently giving up on the queue. */
   private inline val PollAttempts = 3
 }

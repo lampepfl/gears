@@ -3,16 +3,12 @@ package gears.async.io.posix
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.unsafe.*
 
-/** The system calls the loop makes where they cannot block, bound without posixlib's `@blocking`: reads, writes,
-  * accepts and datagram calls on non-blocking descriptors, `kevent` calls that only register changes or poll without
-  * waiting, and `ioctl` requests that only set a descriptor's mode.
+/** Non-`@blocking` extern declarations for syscalls known not to block (non-blocking I/O, non-waiting `kevent`, and
+  * `ioctl` mode changes).
   *
-  * A `@blocking` call tells the GC the thread is leaving managed code, so that a collection need not wait for it, and
-  * that it is back as the call returns. A call that returns at once never keeps a collection waiting, so it needs none
-  * of that. Calls that may wait, a `kevent` that blocks for events, keep posixlib's `@blocking` binding.
-  *
-  * The signatures match posixlib's declarations of the same C functions, except `ioctl`, which posixlib declares with a
-  * single pointer argument; it is variadic in C, and declared so here.
+  * Skipping `@blocking` avoids GC safepoint enter/exit overhead on syscalls that return immediately; blocking calls
+  * (such as waiting `kevent`) continue using posixlib's `@blocking` bindings. Signatures match posixlib except `ioctl`,
+  * which is declared variadic to match C.
   */
 @extern
 private[io] object Unblocked {

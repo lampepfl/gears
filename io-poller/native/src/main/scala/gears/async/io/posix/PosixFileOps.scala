@@ -12,8 +12,8 @@ import PosixErr.cError
 
 object PosixFileOps {
 
-  /** The file at `path`, not following a link, as its device and inode, and whether it is a socket; null if there is
-    * none.
+  /** Identity of a filesystem entry (device, inode, and whether it is a socket), used to verify a path still refers to
+    * the same bound socket file.
     */
   final case class FileId(device: Long, inode: Long, socket: Boolean)
 
@@ -25,8 +25,8 @@ object PosixFileOps {
     } else FileId(info.st_dev.toLong, info.st_ino.toLong, stat.S_ISSOCK(info.st_mode) != 0)
   }
 
-  /** Removes the socket file at `path` if it is still `id`, the one a listener bound: not one a later listener bound in
-    * its place, which closing the first must leave.
+  /** Unlinks `path` only if it still matches `id` (leaving intact any socket file created later by another
+    * listener).
     */
   def unlinkIfStill(path: CString, id: FileId): Unit = {
     val now = fileId(path)

@@ -6,7 +6,7 @@ import gears.async.io.eventpolling.FailingPolls
 import gears.async.io.eventpolling.PollFailureContract
 import gears.async.io.shareable.HandleOwner
 
-/** `PollFailureContract` over kqueue: both of a worker's polls fail, the look before a wait and the wait. */
+/** `PollFailureContract` over kqueue, failing both pre-sleep (`pollBriefly`) and blocking (`pollKqueue`) polls. */
 class KqueuePollFailureSuite extends PollFailureContract {
 
   private final class FailingPool(workers: Int) extends KqueueScheduler(workers), FailingPolls {

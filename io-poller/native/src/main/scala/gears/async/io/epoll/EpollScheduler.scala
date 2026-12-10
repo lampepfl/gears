@@ -4,7 +4,7 @@ import gears.async.io.eventpolling.EventPollingScheduler
 import gears.async.io.shareable.HandleOwner
 import gears.async.io.shareable.Starvation
 
-/** The pool whose workers each wait on an epoll instance: Linux. */
+/** Linux `EventPollingScheduler` whose workers each poll an `epoll` instance. */
 class EpollScheduler(workers: Int, onStarvation: Starvation.Handler = Starvation.printWarning)
     extends EventPollingScheduler(workers, onStarvation) {
 

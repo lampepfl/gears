@@ -6,11 +6,11 @@ import scala.scalanative.posix.netdbOps.*
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.unsafe.*
 
-/** Host name resolution with POSIX `getaddrinfo`. It blocks, so a reactor runs it off its own thread. */
+/** Blocking host name resolution via POSIX `getaddrinfo`, intended to run off worker threads. */
 object PosixResolver {
 
-  /** Every stream address for `host`, IPv4 and IPv6, with IPv6 scopes, each once, or the resolver's error message.
-    * Blocks.
+  /** Resolves `host` to deduplicated IPv4/IPv6 stream addresses (preserving IPv6 scopes), or returns the resolver error
+    * message. Blocks.
     */
   def lookup(host: String): Either[String, List[IpAddress]] = Zone.acquire { implicit z =>
     // A bracketed IPv6 literal, as the JDK takes one (`[fe80::1%en0]`): what is inside, which must be numeric.
