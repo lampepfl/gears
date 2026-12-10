@@ -6,20 +6,20 @@ import gears.async.Future
 
 import java.nio.ByteBuffer
 
-/** Scenarios over every capability of the interface, written against the interface alone, so that the same source runs
-  * over any backend, and over another branch's: what a backend's `BenchMain` runs. Each prints one line, `bench: <name>
-  * <ops> ops <seconds> s <microseconds> us/op`, which `compare.Compare` reads.
+/** Benchmark scenarios covering all `gears.async.io` capabilities, written purely against the public interface so the
+  * same code runs on every backend and comparison branch. Each scenario prints `bench: <name> <ops> ops <seconds> s
+  * <microseconds> us/op` for `compare.Compare` to parse.
   *
-  * A scenario that needs a capability the backend lacks, FIFOs or Unix datagram sockets on the JVM, is skipped.
+  * Scenarios requiring a capability unsupported by the current backend are skipped.
   */
 object CapBench {
 
-  /** What the scenarios are written over; a backend runs those it has the capability for (`supports`). */
+  /** Full capability union used by benchmark scenarios (backends run those matching `supports`). */
   type All = Pipes & IpStreams & UnixStreams & IpDatagrams & RegularFiles & Blocking & Resolving
 
   def buffer(size: Int): ByteBuffer = BenchPlatform.buffer(size)
 
-  /** A buffer the scenario reads and fills by way of arrays (see `BenchPlatform.arrayBuffer`). */
+  /** Allocates a buffer suited for array-based reads/writes (see `BenchPlatform.arrayBuffer`). */
   def arrayBuffer(size: Int): ByteBuffer = BenchPlatform.arrayBuffer(size)
 
   final case class Args(scenarios: Seq[String], scale: Double, connections: Int, repeat: Int, serve: Int = 0)
@@ -100,7 +100,7 @@ object CapBench {
 
   // ---- byte streams, whatever they are over
 
-  /** An echo of `rounds` messages from `in` to `out`, and its client: each message echoed back before the next. */
+  /** Runs `rounds` sequential request-response echo round trips between client and server streams. */
   private def echoPair(io: Io[ByteStreams], rounds: Int)(
       serverIn: io.ops.Readable,
       serverOut: io.ops.Writable,
@@ -135,8 +135,8 @@ object CapBench {
     List(echo, client)
   }
 
-  /** `chunks` chunks written to `out`, which `end` then ends, and read from `in` until its end. With GEARS_TRACE set,
-    * how the two took turns is printed: one worker runs them, so the plain fields are safe there.
+  /** Streams `chunks` blocks into `out` (closing via `end`) while draining `in` until EOF. When `GEARS_TRACE` is set,
+    * prints reader/writer interleaving statistics (safe with plain fields on a single worker).
     */
   private def streaming(io: Io[ByteStreams], chunks: Int)(in: io.ops.Readable, out: io.ops.Writable)(
       end: Async ?=> Unit
@@ -236,7 +236,7 @@ object CapBench {
     )
   }
 
-  /** `count` connections through one listener, each as (client end, server end). */
+  /** Opens `count` connected `(client, server)` socket pairs through a single listener. */
   private def connected(sockets: Sockets[? <: StreamSockets], count: Int)(using
       Async.Spawn
   ): (sockets.io.ops.Listener, List[(sockets.io.ops.Connection, sockets.io.ops.Connection)]) = {
@@ -267,20 +267,20 @@ object CapBench {
 
   // ---- a session cache that speaks Redis's protocol, and a client of it (see `io-bench/stacks/README.md`)
 
-  /** RESP, the protocol of Redis: values written into arrays of bytes, and found in them. */
+  /** Minimal Redis RESP protocol encoder/decoder over byte arrays. */
   private object Resp {
     private val Latin1 = java.nio.charset.StandardCharsets.ISO_8859_1
 
     def bytes(text: String): Array[Byte] = text.getBytes(Latin1)
     def text(from: Array[Byte], at: Int, length: Int): String = new String(from, at, length, Latin1)
 
-    /** Writes `text` at `at`: where it ends. */
+    /** Copies `text` into `into` starting at `at` and returns the ending offset. */
     def put(into: Array[Byte], at: Int, text: Array[Byte]): Int = {
       System.arraycopy(text, 0, into, at, text.length)
       at + text.length
     }
 
-    /** Writes `number` in decimal and the end of a line. */
+    /** Writes `number` in decimal followed by `\r\n` and returns the ending offset. */
     def putLine(into: Array[Byte], at: Int, number: Int): Int = {
       var end = put(into, at, bytes(Integer.toString(number)))
       into(end) = '\r'
@@ -288,7 +288,7 @@ object CapBench {
       end + 2
     }
 
-    /** Writes a bulk string: `$`, its length, a line's end, its bytes, a line's end. */
+    /** Writes a RESP bulk string (`$<len>\r\n<bytes>\r\n`) and returns the ending offset. */
     def putBulk(into: Array[Byte], at: Int, from: Array[Byte], start: Int, length: Int): Int = {
       into(at) = '$'
       val body = putLine(into, at + 1, length)
@@ -298,7 +298,7 @@ object CapBench {
       body + length + 2
     }
 
-    /** Where the line that begins at `at` ends, past its `\r\n`; -1 if it has not all come. */
+    /** Returns the offset immediately past `\r\n` for the line starting at `at`, or `-1` if incomplete. */
     def lineEnd(in: Array[Byte], at: Int, until: Int): Int = {
       var i = at
       while i + 1 < until do {
@@ -308,7 +308,7 @@ object CapBench {
       -1
     }
 
-    /** The decimal number from `at` to the end of its line. */
+    /** Parses a decimal integer from `at` up to `\r`. */
     def number(in: Array[Byte], at: Int): Int = {
       var i = at
       val negative = in(i) == '-'
@@ -321,7 +321,7 @@ object CapBench {
       if negative then -value else value
     }
 
-    /** Where the value that begins at `at` ends; -1 if it has not all come. */
+    /** Returns the ending offset of the complete RESP value starting at `at`, or `-1` if incomplete. */
     def end(in: Array[Byte], at: Int, until: Int): Int = {
       val line = lineEnd(in, at, until)
       if line < 0 then -1
@@ -343,7 +343,7 @@ object CapBench {
     }
   }
 
-  /** The cache: what it keeps for one connection, and how it answers `SET`, `GET` and `INCR`. */
+  /** In-memory session cache serving `SET`, `GET`, and `INCR` RESP commands. */
   private final class CacheServer(
       values: java.util.Map[String, Array[Byte]] = new java.util.HashMap[String, Array[Byte]]()
   ) {
@@ -351,8 +351,8 @@ object CapBench {
     private val Nothing = Resp.bytes("$-1\r\n")
     private val Unknown = Resp.bytes("-ERR unknown command\r\n")
 
-    /** Answers the command that begins at `from` in `request`, an array of bulk strings, into `response` at `at`: where
-      * the answer ends.
+    /** Handles one RESP bulk-string command starting at `from` in `request`, writing the reply into `response` at `at`
+      * and returning the ending offset.
       */
     def handle(request: Array[Byte], from: Int, response: Array[Byte], at: Int): Int = {
       // *<n>\r\n $<l>\r\n <name>\r\n $<l>\r\n <key>\r\n [ $<l>\r\n <value>\r\n ]
@@ -386,8 +386,8 @@ object CapBench {
     }
   }
 
-  /** A client of the cache, for the user `id`: it keeps the user's sessions there, reads them back, and counts the
-    * user's requests. What it asks follows from the request's number, and it knows what each answer must be.
+  /** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected
+    * responses.
     */
   private final class CacheClient(id: Int) {
     private val kept = new java.util.HashMap[String, Array[Byte]]()
@@ -399,7 +399,7 @@ object CapBench {
     private val Ok = Resp.bytes("+OK\r\n")
     private val Nothing = Resp.bytes("$-1\r\n")
 
-    /** A session as a program would keep one: a document of JSON, some 500 bytes of it. */
+    /** Builds a ~500-byte JSON session payload for sequence `i`. */
     private def session(i: Int): Array[Byte] = {
       val text = new java.lang.StringBuilder(640)
       text.append("{\"user\":").append(id).append(",\"seq\":").append(i)
@@ -422,12 +422,10 @@ object CapBench {
       Resp.bytes(text.toString)
     }
 
-    /** What the answer to the last request written must be. */
+    /** Expected RESP response for the most recently generated request. */
     def answer: Array[Byte] = expected.nn
 
-    /** Writes request `i` into `request` at `at`: where it ends. One in five keeps a session, one in five counts a
-      * request, and the rest read a session back.
-      */
+    /** Encodes request `i` into `request` at `at` and returns the ending offset (20% `SET`, 20% `INCR`, 60% `GET`). */
     def request(i: Int, request: Array[Byte], at: Int): Int =
       if i % 5 == 3 then {
         hits += 1
@@ -455,7 +453,7 @@ object CapBench {
         }
       }
 
-    /** Fails unless the bytes of `response` from `from` to `until` are `right`, the answer to request `i`. */
+    /** Verifies that `response[from..until)` matches the expected bytes `right` for request `i`, throwing otherwise. */
     def check(i: Int, right: Array[Byte], response: Array[Byte], from: Int, until: Int): Unit = {
       var same = right.length == until - from
       var at = 0
@@ -469,11 +467,11 @@ object CapBench {
 
   private inline val LargestValue = 2048
 
-  /** How many requests go at once in `tcp-realistic-bulk`, and room for them and for their answers. */
+  /** Pipeline batch size and buffer sizing for `tcp-realistic-bulk`. */
   private inline val Batch = 16
   private inline val LargestBatch = Batch * LargestValue
 
-  /** One end of a connection that carries RESP values. */
+  /** Helper for reading and writing framed RESP messages on a stream connection. */
   private final class RespEnd(val io: Io[ByteStreams], size: Int)(in: io.ops.Readable, out: io.ops.Writable) {
     private val buf = arrayBuffer(size)
     private val read = io.ops.read(in, buf)
@@ -486,7 +484,7 @@ object CapBench {
       while buf.hasRemaining() do io.perform(write)
     }
 
-    /** Reads once, whatever has come, into `into` at `have`: how many bytes. */
+    /** Performs one stream read into `into` starting at `have` and returns the number of bytes read. */
     def more(into: Array[Byte], have: Int)(using Async): Int = {
       buf.clear()
       if buf.remaining() > into.length - have then buf.limit(into.length - have)
@@ -498,7 +496,7 @@ object CapBench {
       count
     }
 
-    /** Receives one value into `value`, however many reads it comes in: how long it is. */
+    /** Reads until a complete RESP value is assembled in `value` and returns its byte length. */
     def receive(value: Array[Byte])(using Async): Int = {
       var have = 0
       var end = -1
@@ -546,8 +544,8 @@ object CapBench {
     sockets.cleanup()
   }
 
-  /** The cache as `tcp-realistic-gather` keeps it: a value is a buffer of its own, and an answer is buffers, a line for
-    * its length, the value's own buffer, and a line's end, for a gathering write to send with no copy of the value.
+  /** Variant of the session cache for `tcp-realistic-gather` storing values as `ByteBuffer`s so responses can be sent
+    * zero-copy via gathering writes (length header, value buffer, trailing `\r\n`).
     */
   private final class GatheringCache {
     private val values = new java.util.HashMap[String, ByteBuffer]()
@@ -565,7 +563,7 @@ object CapBench {
     private val LineEnd = fixed("\r\n")
     private val Unknown = fixed("-ERR unknown command\r\n")
 
-    /** A line of `mark` and `number`, written into `heads`: the part of `heads` that holds it. */
+    /** Writes `<mark><number>\r\n` into `heads` and returns a slice covering the written line. */
     private def line(mark: Char, number: Int, heads: ByteBuffer): ByteBuffer = {
       scratch(0) = mark.toByte
       val length = Resp.putLine(scratch, 1, number)
@@ -575,8 +573,8 @@ object CapBench {
       part
     }
 
-    /** Answers the command that begins at `from` in `request`, whose bytes are those of `source` at the same places,
-      * with buffers put into `out` from `count`: how many there are then. Lines made for the answer go into `heads`.
+    /** Handles one RESP command starting at `from` in `request` (backed by `source`), appending response `ByteBuffer`
+      * slices into `out` starting at `count` (writing headers into `heads`) and returning the updated buffer count.
       */
     def handle(
         request: Array[Byte],
@@ -638,8 +636,8 @@ object CapBench {
 
   private val NoBytes: ByteBuffer = ByteBuffer.allocate(0)
 
-  /** Serves a connection of `tcp-realistic-gather`: every request a read brought is answered in one gathering write, of
-    * buffers that are the cache's own.
+  /** Serves one `tcp-realistic-gather` connection, replying to each batch of parsed requests with a single gathering
+    * write.
     */
   private def serveGathering(io: Io[ByteStreams], rounds: Int)(in: io.ops.Readable, out: io.ops.Writable)(using
       Async
@@ -691,9 +689,8 @@ object CapBench {
     }
   }
 
-  /** As `realistic`, the requests sent `Batch` at once, as a client that pipelines sends them: the server answers every
-    * request a read brought, in one write, and the client checks every answer a read brought. A wait for each read
-    * there is, not for each request.
+  /** Pipelined variant of `realistic` sending `Batch` requests per round trip: the server replies to all requests
+    * parsed from each read in one write, and the client validates responses in batches.
     */
   private def realisticBulk(
       sockets: Sockets[? <: StreamSockets],
@@ -773,9 +770,8 @@ object CapBench {
     sockets.cleanup()
   }
 
-  /** The cache as a server of its own, for a client that is not this program's, `redis-benchmark` say: it listens on
-    * `port`, and serves every connection that comes, answering every request a read brought in one write, until the
-    * connection ends. Its table is one for every connection, as Redis's is. It never returns.
+  /** Standalone RESP cache server on `port` for external benchmarks such as `redis-benchmark`, sharing one concurrent
+    * table across all connections and serving each read's commands in one write. Runs indefinitely.
     */
   private def serveCache(io: Io[IpStreams], port: Int)(using Async.Spawn): Unit = {
     val table = new java.util.concurrent.ConcurrentHashMap[String, Array[Byte]]()
@@ -819,7 +815,7 @@ object CapBench {
     }
   }
 
-  /** The work of `tcp-realistic` with nothing between the two sides: what the scenario costs beside its I/O. */
+  /** Runs the `tcp-realistic` application logic in memory without I/O to measure non-I/O baseline overhead. */
   private def realisticWork(connections: Int, rounds: Int)(using Async.Spawn): Future[Unit] = Future {
     val request = new Array[Byte](LargestValue)
     val response = new Array[Byte](LargestValue)
@@ -846,7 +842,7 @@ object CapBench {
     sockets.cleanup()
   }
 
-  /** A connection made, accepted and closed, `count` times over. */
+  /** Measures `count` sequential connect-accept-close cycles. */
   private def socketConnect(sockets: Sockets[? <: StreamSockets], count: Int, name: String)(using Async.Spawn): Unit = {
     val io: sockets.io.type = sockets.io
     val listener = opening[io.ops.Listener](io)(sockets.listen)
@@ -1018,7 +1014,7 @@ object CapBench {
     at
   }
 
-  /** `count` blocks read, or written, at the start of the file: one op, performed again and again. */
+  /** Measures `count` repeated positional reads or writes at offset 0 of a file using a single reusable op. */
   private def fileBlocks(io: Io[RegularFiles], at: String, count: Int, write: Boolean)(using
       Async.Spawn
   ): Future[Unit] = Future {
@@ -1075,7 +1071,7 @@ object CapBench {
     println(f"bench: $name%-20s $operations%9d ops ${nanos / 1e9}%8.3f s ${nanos / 1e3 / operations}%9.3f us/op")
   }
 
-  /** Whether a backend with `ops` can do `scenario`, by the capability its name begins with. */
+  /** Returns whether `ops` implements the capability required by `scenario`'s prefix. */
   private def supports(ops: Interface, scenario: String): Boolean = scenario.takeWhile(_ != '-') match
     case "pipe"     => ops.isInstanceOf[Pipes]
     case "tcp"      => ops.isInstanceOf[IpStreams]
@@ -1088,8 +1084,8 @@ object CapBench {
     case "resolve"  => ops.isInstanceOf[Resolving]
     case _          => true
 
-  /** Runs the scenarios `args` name, in order, `args.repeat` times over, skipping those over a capability the backend
-    * lacks.
+  /** Runs the selected scenarios in order for `args.repeat` iterations, skipping any requiring unsupported
+    * capabilities.
     */
   def run(io: Io[Interface], args: Args)(using Async.Spawn): Unit = {
     if args.serve > 0 then return serveCache(io.asInstanceOf[Io[IpStreams]], args.serve)

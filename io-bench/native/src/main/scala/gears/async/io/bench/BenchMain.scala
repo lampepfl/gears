@@ -3,7 +3,7 @@ package bench
 
 import gears.async.io.eventpolling.EventPollingBackend
 
-/** The bench over this branch's kqueue backend, on `--workers` workers, with `CapBench`'s own arguments. */
+/** Benchmark entry point for the Scala Native event-polling backend, accepting `--workers` and `CapBench` arguments. */
 object BenchMain {
   def main(args: Array[String]): Unit = {
     if args.headOption.contains("suspend") then return SuspendBench.run(args.tail)

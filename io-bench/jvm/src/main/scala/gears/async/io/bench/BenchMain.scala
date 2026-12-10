@@ -4,9 +4,8 @@ package bench
 import gears.async.io.nio.NioBackend
 import gears.async.io.nio.NioPoolBackend
 
-/** The bench over this branch's JVM backends: `--backend threads` (`NioBackend`, the default) or `--backend pool`
-  * (`NioPoolBackend`, which needs `--add-opens java.base/java.lang=ALL-UNNAMED`), on `--workers` workers, with
-  * `CapBench`'s own arguments.
+/** Benchmark entry point for the JVM backends: `--backend threads` (`NioBackend`, default) or `--backend pool`
+  * (`NioPoolBackend`, requiring `--add-opens java.base/java.lang=ALL-UNNAMED`), with `--workers` and `CapBench` args.
   */
 object BenchMain {
   def main(args: Array[String]): Unit = {

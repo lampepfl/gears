@@ -5,10 +5,9 @@ import gears.async.io.node.NodeBackend
 
 import scala.scalajs.js
 
-/** The bench over this branch's Node.js backend, with `CapBench`'s own arguments; `--workers` is taken and ignored,
-  * Node having one thread. Linked with `ioCapBenchJS/fullLinkJS` and run as `node <linked>/main.js <arguments>`, since
-  * Scala.js gives a main method no arguments: they are Node's, after the program's and the script's names. The
-  * scenarios over what the backend lacks, pipes, blocking calls and Unix datagram sockets, are skipped.
+/** Benchmark entry point for the Node.js backend (`CapBench` CLI args read from `process.argv.slice(2)`; `--workers` is
+  * accepted and ignored). Link with `ioCapBenchJS/fullLinkJS` and run via `node <linked>/main.js <args>`. Scenarios
+  * requiring pipes, blocking ops, or Unix datagrams are skipped.
   */
 object BenchMain {
   def main(args: Array[String]): Unit = {

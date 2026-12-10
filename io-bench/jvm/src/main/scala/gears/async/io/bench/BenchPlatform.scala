@@ -2,10 +2,10 @@ package gears.async.io.bench
 
 import java.nio.ByteBuffer
 
-/** The JVM's part of the bench: direct buffers, which the channels fill with no copy. */
+/** JVM buffer helpers for benchmarks using direct `ByteBuffer`s for zero-copy channel I/O. */
 object BenchPlatform {
   def buffer(size: Int): ByteBuffer = ByteBuffer.allocateDirect(size)
 
-  /** A buffer for a program that reads and fills it by way of arrays: direct here too, a block copy either way. */
+  /** Allocates a buffer for array-based access (direct on JVM, since bulk array copies are fast either way). */
   def arrayBuffer(size: Int): ByteBuffer = buffer(size)
 }

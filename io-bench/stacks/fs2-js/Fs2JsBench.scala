@@ -14,8 +14,8 @@ import fs2.io.net.{Network, ServerSocket, Socket, SocketOption}
 
 import Cache.*
 
-/** The realistic scenarios of `io-bench/stacks/README.md`, and the echo they are set beside, on fs2-io and Cats Effect
-  * for Scala.js, over Node.js's sockets: built to JavaScript, and to WebAssembly.
+/** Realistic and echo benchmark scenarios from `io-bench/stacks/README.md` implemented on fs2-io and Cats Effect for
+  * Scala.js over Node.js sockets (targeting JS and WebAssembly).
   */
 object Fs2JsBench extends IOApp {
 
@@ -69,14 +69,14 @@ object Fs2JsBench extends IOApp {
   private val loopback = SocketAddress(ip"127.0.0.1", Port.Wildcard)
   private val noDelay = List(SocketOption.noDelay(true))
 
-  /** A listener; the options are those of the sockets it accepts. */
+  /** Loopback server socket resource applying `TCP_NODELAY` to accepted connections. */
   private val listener: Resource[IO, ServerSocket[IO]] = network.bind(loopback, noDelay)
 
-  /** One connection through `server`, as (client end, server end). */
+  /** Opens one connected `(client, server)` socket pair through `server`. */
   private def connection(server: ServerSocket[IO]): Resource[IO, (Socket[IO], Socket[IO])] =
     network.connect(server.address, noDelay).both(server.accept.head.compile.resource.lastOrError)
 
-  /** `count` connections through one listener, made one after another. */
+  /** Opens `count` connected `(client, server)` socket pairs sequentially through one listener. */
   private def connections(count: Int): Resource[IO, List[(Socket[IO], Socket[IO])]] =
     listener.flatMap(server => connection(server).replicateA(count))
 
@@ -101,7 +101,7 @@ object Fs2JsBench extends IOApp {
 
   // ---- the session cache
 
-  /** Reads once, whatever has come, into `into` at `have`: how many bytes it holds then. */
+  /** Performs one read from `socket` into `into` starting at `have` and returns the new total byte count. */
   private def more(socket: Socket[IO], into: Array[Byte], have: Int): IO[Int] =
     socket.read(into.length - have).flatMap {
       case Some(chunk) =>
@@ -112,7 +112,7 @@ object Fs2JsBench extends IOApp {
       case None => IO.raiseError(new java.io.EOFException("The connection ended within a value"))
     }
 
-  /** Receives one value into `value`, however many reads it comes in: where it ends. */
+  /** Reads from `socket` until a complete RESP value is assembled in `value` and returns its ending offset. */
   private def receive(socket: Socket[IO], value: Array[Byte]): IO[Int] = {
     def go(have: Int): IO[Int] = more(socket, value, have).flatMap { now =>
       val end = Resp.end(value, 0, now)
@@ -143,9 +143,8 @@ object Fs2JsBench extends IOApp {
     go(0)
   }
 
-  /** The cache as `tcp-realistic-gather` keeps it: a value is a chunk of its own, and an answer is chunks put
-    * together, a line for its length, the value's own chunk and a line's end, with no copy of the value until the
-    * socket writes them.
+  /** Session cache variant for `tcp-realistic-gather` storing values as fs2 `Chunk`s and composing responses from
+    * concatenated chunks without copying values before writing.
     */
   private final class GatheringCache {
     private val values = new java.util.HashMap[String, Chunk[Byte]]()
@@ -184,8 +183,8 @@ object Fs2JsBench extends IOApp {
     }
   }
 
-  /** Serves a client that sends its requests together: every request a read brought is answered in one write, from one
-    * array of answers, or, `gathering`, as the answers' own chunks put together.
+  /** Serves a pipelined client, replying to all parsed commands from each read in one write (either into a single byte
+    * array or, when `gathering` is `true`, as concatenated `Chunk`s).
     */
   private def serveTogether(socket: Socket[IO], rounds: Int, gathering: Boolean): IO[Unit] = IO.defer {
     val cache = new CacheServer
@@ -229,7 +228,7 @@ object Fs2JsBench extends IOApp {
     val responses = new Array[Byte](LargestBatch)
     val answers = new Array[Array[Byte]](Batch)
 
-    /** Checks the answers of the batch that begins at request `i` as they come, `checked` of them so far. */
+    /** Reads and validates responses for the current pipelined batch starting at request `i`. */
     def answered(i: Int, batch: Int, have: Int, from: Int, checked: Int): IO[Unit] =
       if checked == batch then IO.unit
       else
@@ -277,7 +276,7 @@ object Fs2JsBench extends IOApp {
       }
     }
 
-  /** The work of `tcp-realistic` with nothing between the two sides. */
+  /** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
   private def work(name: String, count: Int, rounds: Int): IO[Unit] =
     timed(name, rounds.toLong * count)(IO {
       val request = new Array[Byte](LargestValue)

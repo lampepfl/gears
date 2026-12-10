@@ -8,19 +8,19 @@ const val LargestBatch = Batch * LargestValue
 private const val CR = '\r'.code.toByte()
 private const val LF = '\n'.code.toByte()
 
-/** RESP, the protocol of Redis: values written into arrays of bytes, and found in them. */
+/** Minimal Redis RESP protocol encoder/decoder over byte arrays. */
 object Resp {
     fun bytes(text: String): ByteArray = text.toByteArray(Charsets.ISO_8859_1)
 
     fun text(from: ByteArray, at: Int, length: Int): String = String(from, at, length, Charsets.ISO_8859_1)
 
-    /** Writes `text` at `at`: where it ends. */
+    /** Copies `text` into `into` starting at `at` and returns the ending offset. */
     fun put(into: ByteArray, at: Int, text: ByteArray): Int {
         System.arraycopy(text, 0, into, at, text.size)
         return at + text.size
     }
 
-    /** Writes `number` in decimal and the end of a line. */
+    /** Writes `number` in decimal followed by `\r\n` and returns the ending offset. */
     fun putLine(into: ByteArray, at: Int, number: Int): Int {
         val end = put(into, at, bytes(number.toString()))
         into[end] = CR
@@ -28,7 +28,7 @@ object Resp {
         return end + 2
     }
 
-    /** Writes a bulk string: `$`, its length, a line's end, its bytes, a line's end. */
+    /** Writes a RESP bulk string (`$<len>\r\n<bytes>\r\n`) and returns the ending offset. */
     fun putBulk(into: ByteArray, at: Int, from: ByteArray, start: Int, length: Int): Int {
         into[at] = '$'.code.toByte()
         val body = putLine(into, at + 1, length)
@@ -38,7 +38,7 @@ object Resp {
         return body + length + 2
     }
 
-    /** Where the line that begins at `at` ends, past its `\r\n`; -1 if it has not all come. */
+    /** Returns the offset immediately past `\r\n` for the line starting at `at`, or `-1` if incomplete. */
     fun lineEnd(input: ByteArray, at: Int, until: Int): Int {
         var i = at
         while (i + 1 < until) {
@@ -48,7 +48,7 @@ object Resp {
         return -1
     }
 
-    /** The decimal number from `at` to the end of its line. */
+    /** Parses a decimal integer from `at` up to `\r`. */
     fun number(input: ByteArray, at: Int): Int {
         var i = at
         val negative = input[i] == '-'.code.toByte()
@@ -61,7 +61,7 @@ object Resp {
         return if (negative) -value else value
     }
 
-    /** Where the value that begins at `at` ends; -1 if it has not all come. */
+    /** Returns the ending offset of the complete RESP value starting at `at`, or `-1` if incomplete. */
     fun end(input: ByteArray, at: Int, until: Int): Int {
         val line = lineEnd(input, at, until)
         if (line < 0) return -1
@@ -84,7 +84,7 @@ object Resp {
     }
 }
 
-/** A command, an array of bulk strings, taken apart: `*<n>\r\n $<l>\r\n <name>\r\n $<l>\r\n <key>\r\n [ $<l>\r\n <value>\r\n ]`. */
+/** Parsed RESP bulk-string command (`*<n>\r\n $<l>\r\n <name>\r\n $<l>\r\n <key>\r\n [ $<l>\r\n <value>\r\n ]`). */
 class Command {
     var isSet = false
     var isGet = false
@@ -93,7 +93,7 @@ class Command {
     var valueAt = 0
     var valueLength = 0
 
-    /** Reads the command that begins at `from` in `request`. */
+    /** Parses the RESP command starting at `from` in `request`. */
     fun read(request: ByteArray, from: Int) {
         val until = request.size
         val parts = Resp.number(request, from + 1)
@@ -115,7 +115,7 @@ class Command {
     }
 }
 
-/** The cache: what it keeps for one connection, and how it answers `SET`, `GET` and `INCR`. */
+/** In-memory session cache serving `SET`, `GET`, and `INCR` RESP commands. */
 class CacheServer {
     private val values = HashMap<String, ByteArray>()
     private val command = Command()
@@ -123,7 +123,7 @@ class CacheServer {
     private val nothing = Resp.bytes("$-1\r\n")
     private val unknown = Resp.bytes("-ERR unknown command\r\n")
 
-    /** Answers the command that begins at `from` in `request` into `response` at `at`: where the answer ends. */
+    /** Handles the RESP command starting at `from` in `request`, writing the reply into `response` at `at` and returning the ending offset. */
     fun handle(request: ByteArray, from: Int, response: ByteArray, at: Int): Int {
         command.read(request, from)
         val key = command.key
@@ -148,9 +148,7 @@ class CacheServer {
     }
 }
 
-/** A client of the cache, for the user `id`: it keeps the user's sessions there, reads them back, and counts the
-  * user's requests. What it asks follows from the request's number, and it knows what each answer must be.
-  */
+/** Deterministic cache client for user `id` generating `SET`/`GET`/`INCR` requests and tracking expected responses. */
 class CacheClient(private val id: Int) {
     private val kept = HashMap<String, ByteArray>()
     private var hits = 0
@@ -161,7 +159,7 @@ class CacheClient(private val id: Int) {
     private val ok = Resp.bytes("+OK\r\n")
     private val nothing = Resp.bytes("$-1\r\n")
 
-    /** A session as a program would keep one: a document of JSON, some 500 bytes of it. */
+    /** Builds a ~500-byte JSON session payload for sequence `i`. */
     private fun session(i: Int): ByteArray {
         val text = StringBuilder(640)
         text.append("{\"user\":").append(id).append(",\"seq\":").append(i)
@@ -178,12 +176,10 @@ class CacheClient(private val id: Int) {
         return Resp.bytes(text.toString())
     }
 
-    /** What the answer to the last request written must be. */
+    /** Expected RESP response for the most recently generated request. */
     val answer: ByteArray get() = expected!!
 
-    /** Writes request `i` into `request` at `at`: where it ends. One in five keeps a session, one in five counts a
-      * request, and the rest read a session back.
-      */
+    /** Encodes request `i` into `request` at `at` and returns the ending offset (20% `SET`, 20% `INCR`, 60% `GET`). */
     fun request(i: Int, request: ByteArray, at: Int): Int {
         if (i % 5 == 3) {
             hits += 1
@@ -210,7 +206,7 @@ class CacheClient(private val id: Int) {
         return Resp.putBulk(request, Resp.put(request, at, get), key, 0, key.size)
     }
 
-    /** Fails unless the bytes of `response` from `from` to `until` are `right`, the answer to request `i`. */
+    /** Verifies that `response[from..until)` matches the expected bytes `right` for request `i`, throwing otherwise. */
     fun check(i: Int, right: ByteArray, response: ByteArray, from: Int, until: Int) {
         var same = right.size == until - from
         var at = 0

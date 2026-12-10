@@ -62,23 +62,23 @@ fun parse(args: Array<String>): Config {
     return config
 }
 
-/** One end of a connection: the socket, and the two channels ktor-network pumps its bytes through. */
+/** Wrapper around a ktor-network `Socket` and its read/write channels. */
 class End(val socket: Socket) {
     val input: ByteReadChannel = socket.openReadChannel()
     val output: ByteWriteChannel = socket.openWriteChannel(autoFlush = false)
 
-    /** Writes the bytes and flushes: one write to the socket, if it takes them all. */
+    /** Writes `length` bytes and flushes the output channel. */
     suspend fun send(bytes: ByteArray, length: Int = bytes.size) {
         output.writeFully(bytes, 0, length)
         output.flush()
     }
 }
 
-/** A connection, as (client end, server end). */
+/** Connected `(client, server)` socket pair. */
 class Pair(val client: End, val server: End)
 
-/** The scenarios of `io-bench/stacks/README.md` on ktor-network: suspending reads and writes, and a coroutine for
-  * each side of a connection.
+/** Benchmark scenarios from `io-bench/stacks/README.md` implemented on ktor-network with suspending I/O and one
+  * coroutine per side of each connection.
   */
 class Scenarios(private val selector: SelectorManager) {
 
@@ -118,7 +118,7 @@ class Scenarios(private val selector: SelectorManager) {
     private suspend fun connect(server: ServerSocket): Socket =
         aSocket(selector).tcp().connect(server.localAddress) { noDelay = true }
 
-    /** `count` connections through one listener, made one after another. ktor sets `TCP_NODELAY` on what it accepts. */
+    /** Opens `count` connected `(client, server)` pairs sequentially through one listener (ktor sets `TCP_NODELAY`). */
     private suspend fun connected(count: Int, use: suspend (List<Pair>) -> Unit) {
         val server = listen()
         val pairs = ArrayList<Pair>(count)
@@ -211,18 +211,18 @@ class Scenarios(private val selector: SelectorManager) {
 
     // ---- the session cache
 
-    /** What is read from a connection that carries RESP values: an array, filled from the channel. */
+    /** Buffer helper reading framed RESP messages from a `ByteReadChannel`. */
     private class RespInput(private val channel: ByteReadChannel, size: Int) {
         val bytes = ByteArray(size)
 
-        /** Reads once, whatever has come, at `have`: how many bytes there are then. */
+        /** Performs one read into `bytes` starting at `have` and returns the new total byte count. */
         suspend fun more(have: Int): Int {
             val read = channel.readAvailable(bytes, have, bytes.size - have)
             if (read < 0) throw EOFException("The connection ended within a value")
             return have + read
         }
 
-        /** Receives one value, however many reads it comes in: where it ends. */
+        /** Reads until a complete RESP value is buffered and returns its ending offset. */
         suspend fun receive(): Int {
             var have = 0
             var end = -1
@@ -254,9 +254,8 @@ class Scenarios(private val selector: SelectorManager) {
         }
     }
 
-    /** The cache as `tcp-realistic-gather` keeps it: a value is an array of its own, and an answer is written to the
-      * channel as its parts, a line for its length, the value's own array and a line's end, with no answer assembled
-      * in between. The channel is flushed once for all the answers of a batch.
+    /** Session cache variant for `tcp-realistic-gather` writing response headers, stored value arrays, and CRLF parts
+      * directly to the channel and flushing once per batch.
       */
     private class GatheringCache(private val out: ByteWriteChannel) {
         private val values = HashMap<String, ByteArray>()
@@ -379,7 +378,7 @@ class Scenarios(private val selector: SelectorManager) {
             }
         }
 
-    /** The work of `tcp-realistic` with nothing between the two sides. */
+    /** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
     private fun work(name: String, count: Int, rounds: Int) =
         timed(name, rounds.toLong() * count) {
             val request = ByteArray(LargestValue)

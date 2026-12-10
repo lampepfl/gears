@@ -5,8 +5,8 @@ import gears.async.io.internal.ReactorRuns
 import gears.async.io.internal.TakePolicy
 import gears.async.io.kqueue.KqueueBackend
 
-/** The bench over the kqueue backend of the branch compared against (`async-io-backends`), on `--workers` workers.
-  * `Compare` puts this in place of this branch's `BenchMain` in a worktree of that branch.
+/** Scala Native `BenchMain` used by `Compare` in a worktree of the baseline branch (`async-io-backends`), taking
+  * `--workers`.
   */
 object BenchMain {
   def main(args: Array[String]): Unit = {

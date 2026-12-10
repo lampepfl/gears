@@ -8,11 +8,11 @@ import java.nio.channels.*
 import java.nio.channels.SelectionKey.{OP_ACCEPT, OP_CONNECT, OP_READ, OP_WRITE}
 import java.util.function.Consumer
 
-/** The IP socket scenarios of `CapBench` over `java.nio.channels` and one `Selector`, on one thread: see `../README.md`.
+/** Single-threaded raw `java.nio.channels` + `Selector` implementation of `CapBench`'s IP socket scenarios (see
+  * `../README.md`).
   *
-  * Every channel is non-blocking and has one [[Task]], a small state machine. A task tries its op, and only when the op
-  * would block is the channel registered with the selector (or its interest changed) and the task left until the
-  * selector says it is ready.
+  * Each non-blocking channel is driven by a small [[Task]] state machine that attempts I/O immediately and registers or
+  * updates selector interest only when an operation would block.
   */
 object NioBench {
   import Cache.{Batch, CacheClient, CacheServer, LargestBatch, LargestValue, Resp}
@@ -22,12 +22,12 @@ object NioBench {
 
   private val selector = Selector.open()
 
-  /** Tasks begun and not yet finished. */
+  /** Number of active tasks not yet completed. */
   private var live = 0
 
   private val dispatch: Consumer[SelectionKey] = key => key.attachment().asInstanceOf[Task].step()
 
-  /** Begins each task with a first try of its op, and runs the selector until all have finished. */
+  /** Starts all `tasks` with an initial `step()` and drives the selector loop until all finish. */
   private def run(tasks: Seq[Task]): Unit = {
     live += tasks.size
     tasks.foreach(_.step())
@@ -37,17 +37,17 @@ object NioBench {
   private abstract class Task {
     private var key: SelectionKey | Null = null
 
-    /** Goes on from where it was, until an op would block or the task has finished. */
+    /** Advances the state machine until an operation blocks or the task completes. */
     def step(): Unit
 
-    /** Leaves the task until `channel` is ready for `op`. */
+    /** Registers or updates `channel`'s interest ops to wait for `op` readiness. */
     protected final def waitFor(channel: SelectableChannel, op: Int): Unit = {
       val k = key
       if k == null then key = channel.register(selector, op, this)
       else if k.interestOps() != op then k.interestOps(op)
     }
 
-    /** Forgets the key, whose channel has been closed. */
+    /** Clears the cached `SelectionKey` after closing the channel. */
     protected final def closed(): Unit = key = null
 
     protected final def finish(): Unit = {
@@ -59,9 +59,7 @@ object NioBench {
 
   private type Stream = SelectableChannel & ByteChannel
 
-  /** Reads a whole message and writes it back, `rounds` times over. Over a connected datagram socket too, where a read
-    * and a write are each a whole message or nothing.
-    */
+  /** Server echo state machine echoing `rounds` complete messages (also used for connected datagram sockets). */
   private final class Echo(channel: Stream, rounds: Int) extends Task {
     private val buf = ByteBuffer.allocateDirect(MessageSize)
     private var writing = false
@@ -82,7 +80,7 @@ object NioBench {
         if done == rounds then { finish(); return }
   }
 
-  /** Writes a message and reads a whole one back, `rounds` times over. */
+  /** Client echo state machine running `rounds` sequential request-response round trips. */
   private final class Ask(channel: Stream, rounds: Int) extends Task {
     private val out = ByteBuffer.allocateDirect(MessageSize)
     private val in = ByteBuffer.allocateDirect(MessageSize)
@@ -104,7 +102,7 @@ object NioBench {
         writing = true
   }
 
-  /** Writes `chunks` chunks and shuts down the output. */
+  /** Streaming writer state machine sending `chunks` blocks and half-closing output. */
   private final class StreamOut(channel: SocketChannel, chunks: Int) extends Task {
     private val buf = ByteBuffer.allocateDirect(Chunk)
     private var done = 0
@@ -121,7 +119,7 @@ object NioBench {
           return
   }
 
-  /** Reads, into a buffer of one chunk, until the end of the stream. */
+  /** Streaming reader state machine draining incoming bytes until EOF. */
   private final class StreamIn(channel: SocketChannel) extends Task {
     private val buf = ByteBuffer.allocateDirect(Chunk)
 
@@ -133,7 +131,7 @@ object NioBench {
         if n < 0 then { finish(); return }
   }
 
-  /** Accepts a connection and closes it at once, `count` times over. */
+  /** State machine accepting and immediately closing `count` connections. */
   private final class AcceptAndClose(listener: ServerSocketChannel, count: Int) extends Task {
     private var done = 0
 
@@ -147,7 +145,7 @@ object NioBench {
         if done == count then { finish(); return }
   }
 
-  /** Connects, reads until the end of the stream and closes, `count` times over, one after another. */
+  /** State machine running `count` sequential connect, drain-to-EOF, and close cycles. */
   private final class ConnectAndClose(address: InetSocketAddress, count: Int) extends Task {
     private val buf = ByteBuffer.allocateDirect(8)
     private var channel: SocketChannel | Null = null
@@ -174,7 +172,7 @@ object NioBench {
         if done == count then { finish(); return }
   }
 
-  /** Receives a message and sends it to `peer`, `rounds` times over, over a socket that is not connected. */
+  /** Unconnected UDP echo server state machine echoing `rounds` datagrams back to `peer`. */
   private final class DatagramEcho(channel: DatagramChannel, peer: InetSocketAddress, rounds: Int) extends Task {
     private val buf = ByteBuffer.allocateDirect(MessageSize)
     private var sending = false
@@ -193,7 +191,7 @@ object NioBench {
         if done == rounds then { finish(); return }
   }
 
-  /** Sends a message to `peer` and receives one, `rounds` times over, over a socket that is not connected. */
+  /** Unconnected UDP echo client state machine running `rounds` round trips with `peer`. */
   private final class DatagramAsk(channel: DatagramChannel, peer: InetSocketAddress, rounds: Int) extends Task {
     private val out = ByteBuffer.allocateDirect(MessageSize)
     private val in = ByteBuffer.allocateDirect(MessageSize)
@@ -215,9 +213,8 @@ object NioBench {
 
   // ---- the session cache (see `../README.md`): `Cache.scala` has the cache, its client and the protocol
 
-  /** Serves a connection of `tcp-realistic` or `tcp-realistic-bulk`: every whole command a read brought is answered,
-    * all in one write, and the beginning of a command is kept for the next read. With one request sent at a time that
-    * is an answer for each command as it comes. `capacity` is the most that comes together.
+  /** Server state machine for `tcp-realistic` and `tcp-realistic-bulk`: answers all complete RESP commands from each
+    * read in one write while buffering partial trailing commands (sized to `capacity`).
     */
   private final class CacheServe(channel: SocketChannel, rounds: Int, capacity: Int) extends Task {
     private val cache = new CacheServer
@@ -263,9 +260,8 @@ object NioBench {
           writing = true
   }
 
-  /** The cache as `tcp-realistic-gather` keeps it, as `CapBench` has it: a value is a direct buffer of its own, and an
-    * answer is buffers, a line for its length, the value's own buffer, and a line's end, for a gathering write to send
-    * with no copy of the value.
+  /** Session cache variant for `tcp-realistic-gather` storing values as direct `ByteBuffer`s so responses can be sent
+    * zero-copy via gathering writes.
     */
   private final class GatheringCache {
     private val values = new java.util.HashMap[String, ByteBuffer]()
@@ -283,7 +279,7 @@ object NioBench {
     private val LineEnd = fixed("\r\n")
     private val Unknown = fixed("-ERR unknown command\r\n")
 
-    /** A line of `mark` and `number`, written into `heads`: the part of `heads` that holds it. */
+    /** Writes `<mark><number>\r\n` into `heads` and returns a slice covering the written line. */
     private def line(mark: Char, number: Int, heads: ByteBuffer): ByteBuffer = {
       scratch(0) = mark.toByte
       val length = Resp.putLine(scratch, 1, number)
@@ -293,8 +289,8 @@ object NioBench {
       part
     }
 
-    /** Answers the command that begins at `from` in `request`, whose bytes are those of `source` at the same places,
-      * with buffers put into `out` from `count`: how many there are then. Lines made for the answer go into `heads`.
+    /** Handles one RESP command starting at `from` in `request` (backed by `source`), appending response `ByteBuffer`
+      * slices into `out` starting at `count` (writing headers into `heads`) and returning the updated count.
       */
     def handle(
         request: Array[Byte],
@@ -354,9 +350,7 @@ object NioBench {
     }
   }
 
-  /** Serves a connection of `tcp-realistic-gather`: every request a read brought is answered in one gathering write,
-    * of buffers that are the cache's own.
-    */
+  /** Server state machine for `tcp-realistic-gather`, sending all responses from each read in one gathering write. */
   private final class CacheServeGathering(channel: SocketChannel, rounds: Int) extends Task {
     private val cache = new GatheringCache
     private val requests = ByteBuffer.allocateDirect(LargestBatch)
@@ -366,11 +360,11 @@ object NioBench {
     private var have = 0
     private var answered = 0
 
-    /** The answers being written are those from `first` until `count`. */
+    /** Range `[first, count)` of response buffers in `answers` still pending write. */
     private var first = 0
     private var count = 0
 
-    /** Answers the whole requests there are, as many as `answers` has room for, and keeps what is left. */
+    /** Parses and queues responses for all complete buffered requests that fit in `answers`, keeping leftover bytes. */
     private def answer(): Unit = {
       heads.clear()
       first = 0
@@ -410,8 +404,8 @@ object NioBench {
           answer()
   }
 
-  /** The client `id` of the cache: sends its requests `batch` at once, in one write, and checks their answers as they
-    * come, `rounds` requests in all. With a batch of one, each request is answered before the next is sent.
+  /** Cache client state machine for user `id`: pipelines `batch` requests per write and validates replies across
+    * `rounds` total requests.
     */
   private final class CacheAsk(channel: SocketChannel, id: Int, rounds: Int, batch: Int) extends Task {
     private val capacity = batch * LargestValue
@@ -494,8 +488,8 @@ object NioBench {
   private def address(listener: ServerSocketChannel): InetSocketAddress =
     listener.getLocalAddress().asInstanceOf[InetSocketAddress]
 
-  /** `count` connections through `listener`, one after another, each as (client end, server end). It is before the
-    * scenario's work, so the connecting and accepting are blocking.
+  /** Opens `count` connected `(client, server)` pairs sequentially through `listener` (using blocking setup before
+    * timing starts).
     */
   private def connected(listener: ServerSocketChannel, count: Int): Seq[(SocketChannel, SocketChannel)] = {
     val to = address(listener)
@@ -520,7 +514,7 @@ object NioBench {
   private def address(channel: DatagramChannel): InetSocketAddress =
     channel.getLocalAddress().asInstanceOf[InetSocketAddress]
 
-  /** Closes the channels and has the selector forget their keys. */
+  /** Closes all `channels` and flushes their cancelled keys from the selector. */
   private def close(channels: Seq[Channel]): Unit = {
     channels.foreach(_.close())
     val _ = selector.selectNow()
@@ -559,7 +553,7 @@ object NioBench {
     close(Seq(listener))
   }
 
-  /** The sockets are bound within the time, as `CapBench` has it; they are closed outside it. */
+  /** UDP echo benchmark binding sockets inside the timed section and closing them outside, matching `CapBench`. */
   private def udpEcho(name: String, pairs: Int, rounds: Int): Unit = {
     var channels = List.empty[DatagramChannel]
     timed(name, rounds.toLong * pairs) {
@@ -587,8 +581,8 @@ object NioBench {
     close(channels)
   }
 
-  /** The session cache and its clients, over `connections` connections made beforehand: the requests sent `batch` at
-    * once, and with `gathering` the answers written as their parts.
+  /** Runs the session cache benchmark over `connections` pre-established connections with pipeline size `batch` and
+    * optional `gathering` writes.
     */
   private def tcpRealistic(name: String, connections: Int, rounds: Int, batch: Int, gathering: Boolean): Unit = {
     val listener = listen()
@@ -603,7 +597,7 @@ object NioBench {
     close(pairs.flatMap((client, server) => Seq(client, server)) :+ listener)
   }
 
-  /** The work of `tcp-realistic` with nothing between the two sides: what the scenario costs beside its I/O. */
+  /** Runs the `tcp-realistic` cache workload in memory without I/O to measure non-I/O baseline overhead. */
   private def workRealistic(connections: Int, rounds: Int): Unit = {
     val request = new Array[Byte](LargestValue)
     val response = new Array[Byte](LargestValue)
