@@ -1,12 +1,14 @@
 package gears.async.io
 package testkit
 
+import gears.io.testkit.BlockingIO
+
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** The host's file system on the JVM and Scala Native: `java.nio.file`. */
-private[testkit] object PlatformFiles {
+/** Access the host file-system via portable blocking API's */
+private[testkit] object PlatformFiles extends BlockingIO {
   def createTempDirectory(prefix: String): String = Files.createTempDirectory(prefix).toString
 
   def deleteDirectory(dir: String): Unit = {
