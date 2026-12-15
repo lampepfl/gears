@@ -57,8 +57,10 @@ abstract class NioScheduler(
 
   override def makeWorker(id: Int, owner: HandleOwner): NioWorker = new NioWorker(id, owner)
 
-  /** Whether futures run on independent threads (not mounted directly on pool workers), allowing blocking operations to
-    * run directly on the caller's virtual thread and already-due timers to yield.
+  /** Whether futures run on independent threads (not mounted directly on pool workers), allowing a file's calls to run
+    * directly on the caller's virtual thread and already-due timers to yield. Blocking code is not run there: it is
+    * interrupted when its op is cancelled, which a virtual thread that waits in a read does not notice (see
+    * `WorkOffThread.performOnCaller`).
     */
   protected def futuresOnOwnThreads: Boolean = false
 

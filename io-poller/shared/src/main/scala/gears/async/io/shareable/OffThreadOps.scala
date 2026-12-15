@@ -251,14 +251,21 @@ trait WorkOffThread extends AbstractTimerHeapOp, TimeoutOnWake {
         interruptWork()
   }
 
-  /** Like `performOffThread`, for a performer running on a thread that may safely block (such as a virtual thread):
-    * executes `work` directly on the caller's thread without thread handoff. Cancellation or timeout still settles the
-    * operation immediately and interrupts `interruptible` work, but the caller cannot return until `work` returns.
-    * Operations with `waits == false` therefore fall back to `performOffThread` so they can return immediately without
-    * waiting for `work`. `worker` fires any configured deadline.
+  /** Runs `work` on the calling thread, for a caller whose thread may block (a virtual thread). No other thread is
+    * involved, which makes this the cheapest way to run blocking work.
+    *
+    * Falls back to `performOffThread` in two cases:
+    *   - `waits == false`: the caller must return as soon as the operation is cancelled or times out, without waiting
+    *     for `work`. It cannot, when it is the thread running `work`.
+    *   - `interruptible`: a cancel or a timeout stops such work by interrupting its thread. A virtual thread blocked in
+    *     a call that pins it to its carrier, such as a read of a file or a pipe, does not see the interrupt until the
+    *     call returns by itself. The blocking pool's threads are platform threads, which the interrupt wakes at once.
+    *
+    * Otherwise a cancel or a timeout still settles the operation at once, but this method returns only when `work`
+    * does. `worker` fires the deadline, if there is one.
     */
   final def performOnCaller(worker: Worker & Source)(using async: Async): Unit =
-    if !waits then performOffThread(worker)
+    if !waits || interruptible then performOffThread(worker)
     else
       val owner = worker.handleOwner
       val on = worksOn
