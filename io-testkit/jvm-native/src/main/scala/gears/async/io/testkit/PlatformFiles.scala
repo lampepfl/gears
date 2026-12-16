@@ -31,6 +31,16 @@ private[testkit] object PlatformFiles extends BlockingIO {
 
   def mkfifo(path: String): Int = new ProcessBuilder("mkfifo", path).start().waitFor()
 
+  def run(command: List[String]): Int = {
+    val nowhere = new java.io.File("/dev/null")
+    new ProcessBuilder(command*)
+      .redirectInput(nowhere)
+      .redirectOutput(nowhere)
+      .redirectError(nowhere)
+      .start()
+      .waitFor()
+  }
+
   def loopbackMtu: Int =
     scala.jdk.CollectionConverters
       .EnumerationHasAsScala(java.net.NetworkInterface.getNetworkInterfaces)

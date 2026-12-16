@@ -30,6 +30,7 @@ private[testkit] object PlatformFiles extends BlockingIO {
   @JSImport("node:child_process", JSImport.Namespace)
   private object childProcess extends js.Object {
     def spawnSync(command: String, args: js.Array[String]): js.Dynamic = js.native
+    def spawnSync(command: String, args: js.Array[String], options: js.Object): js.Dynamic = js.native
   }
 
   /** unwraps a thrown Javascript exception and rethrows as `IOException`. */
@@ -62,6 +63,11 @@ private[testkit] object PlatformFiles extends BlockingIO {
   def mkfifo(path: String): Int = {
     val status = childProcess.spawnSync("mkfifo", js.Array(path)).status
     if js.typeOf(status) == "number" then status.asInstanceOf[Int] else -1
+  }
+
+  def run(command: List[String]): Int = {
+    val ended = childProcess.spawnSync(command.head, js.Array(command.tail*), js.Dynamic.literal(stdio = "ignore"))
+    if js.typeOf(ended.status) == "number" then ended.status.asInstanceOf[Int] else -1
   }
 
   /** Node does not tell an interface's MTU. */

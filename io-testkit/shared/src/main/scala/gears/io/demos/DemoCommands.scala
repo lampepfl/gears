@@ -58,6 +58,17 @@ class DemoCommands(backends: DemoBackends) {
     backends.named(choice.backend)._2.run(GearsTimer.run())
   }
   @main(
+    name = "wait-to-end",
+    doc = "Waits until the process is told to end, printing when it starts, unwinds and (it must not) returns"
+  )
+  def waitToEnd(
+      @arg(doc = "what the program does meanwhile: await, busy or stuck") how: String = "await",
+      choice: BackendChoice
+  ): Unit = {
+    try backends.named(choice.backend)._2.run(GearsWaitToEnd.run(how))
+    finally println("returned")
+  }
+  @main(
     name = "quic-timers",
     doc = "QUIC's acknowledgement-delay and idle timers on one deadline timer per connection, moved per packet"
   )
