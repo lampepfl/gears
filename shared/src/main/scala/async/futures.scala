@@ -65,6 +65,17 @@ object Future:
     def addListener(k: Listener[Try[T]]): Unit = synchronized:
       waiting += k
 
+    // Whether it has completed is found out with its monitor held, and the listener is told with it let go: a
+    // listener that is told may ask for other locks, and for the monitors of other sources, as that of a race does.
+    // Nothing is asked for with this monitor held, so that it is one that may be waited for with any other.
+    override def onComplete(k: Listener[Try[T]]): Unit =
+      val completed = synchronized:
+        if hasCompleted then true
+        else
+          waiting += k
+          false
+      if completed then k.completeNow(result, this): Unit
+
     def dropListener(k: Listener[Try[T]]): Unit = synchronized:
       waiting -= k
 
