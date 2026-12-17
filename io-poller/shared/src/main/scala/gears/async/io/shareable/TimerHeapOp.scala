@@ -22,12 +22,22 @@ object TimerHeapOp {
     def onEntry(): Unit = ()
   }
 
+  /** Claim marker and `Outcome` sentinel indicating cancellation (thrown as `GearsCancellationException`). */
   case object CancelledSentinel
+
+  /** Claim marker acquired when a timer heap fires this operation's deadline or timeout (`claimAtDeadline`). */
   case object TimerFired
+
+  /** Claim marker acquired when an asynchronous handle close completes (`claimAtCloseFire`). */
   case object CloseFired
+
+  /** Claim marker acquired on handle readiness or close wakeup (`claimAtReady`). */
   case object ReadyFired
+
+  /** Claim marker acquired when off-thread work completes (`claimAtWork`). */
   case object WorkFired
-  type State = Try[Unit] | CloseFired.type | TimerFired.type | ReadyFired.type | CancelledSentinel.type | Null
+
+  /** Settled result of an operation: a `Try[Unit]` completion or `CancelledSentinel`. */
   type Outcome = Try[Unit] | CancelledSentinel.type
 }
 
