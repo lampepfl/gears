@@ -3,25 +3,31 @@ package gears.async.io.shareable
 import gears.async.Cancellable
 import gears.async.io.shareable.Poller
 
-import TimerHeap.{TimerHeap, TimerOp}
+import TimerHeap.{TimerOp, TimerSource}
+
+/** Consumer-side timer heap interface extending `TimerSource`: exposes polling for due timers (`nextReadyTimer`),
+  * inspecting the earliest deadline (`peekNextDeadline`), and diagnostic state (`debugTimerState`).
+  */
+trait TimerHeap extends TimerSource {
+
+  private[io] def debugTimerState(): String
+
+  /** Removes and returns the next timer due by `now`, or `null` if none is due. A non-null result is guaranteed to have
+    * succeeded `claimAtDeadline`; due timers that cannot be claimed are discarded.
+    */
+  def nextReadyTimer(now: Long): Timer | Null
+
+  /** Returns the next deadline to wake for (possibly earlier than any actual due time if a timer was postponed), or
+    * `-1` if the heap is empty.
+    */
+  def peekNextDeadline(): Long
+}
 
 object TimerHeap {
 
-  trait TimerHeap extends TimerSource {
-
-    def debugTimerState(): String
-
-    /** Removes and returns the next timer due by `now`, or `null` if none is due. A non-null result is guaranteed to
-      * have succeeded `claimAtDeadline`; due timers that cannot be claimed are discarded.
-      */
-    def nextReadyTimer(now: Long): Timer | Null
-
-    /** Returns the next deadline to wake for (possibly earlier than any actual due time if a timer was postponed), or
-      * `-1` if the heap is empty.
-      */
-    def peekNextDeadline(): Long
-  }
-
+  /** Producer-side timer registration interface: allows adding, removing, and updating deadlines of `TimerOp`s without
+    * exposing heap consumption (`nextReadyTimer`).
+    */
   trait TimerSource {
 
     /** Timer type accepted by this source (for a worker, its backend's operations and scheduled runnables). */
@@ -39,6 +45,9 @@ object TimerHeap {
     def removeTimer(timerOp: TimerOp): Boolean
   }
 
+  /** Intrusive timer entry stored in a `TimerHeap`, ordered by `deadlineNow` and fired via `timerWakeup` once
+    * `claimAtDeadline` succeeds.
+    */
   trait TimerOp {
     def deadlineNow: Long
 
@@ -73,8 +82,10 @@ object TimerHeap {
   }
 }
 
-/** Intrusive binary min-heap of timers supporting `O(log n)` removal and deadline decrease. Elements are ordered by
-  * their cached `heapKey` rather than reading `deadlineNow` live, since deadlines may change concurrently.
+/** Intrusive binary min-heap of timers supporting `O(log n)` arbitrary removal and in-place re-keying without
+  * per-timer allocations. Uses a custom implementation rather than `PriorityQueue` (which lacks `O(log n)` removal and
+  * decrease-key) so each `TimerOp` tracks its own `heapIndex` and cached `heapKey` (ordered by `heapKey` rather than
+  * reading `deadlineNow` live, since deadlines may change concurrently).
   *
   * Subclasses are notified when the earliest deadline moves earlier (`earliestChanged`) or when a removal empties the
   * heap (`emptied`)—for example, waking a worker's poller or rescheduling Node's timer.
@@ -88,7 +99,11 @@ abstract class BinaryTimerHeap extends TimerHeap {
     * spin flag on Scala Native).
     */
   protected def claimHeap(): Unit
+
+  /** @see [[claimHeap]] */
   protected def releaseHeap(): Unit
+
+  // ===============================================
 
   private inline def editing[T](inline edit: T): T = {
     claimHeap()
@@ -186,7 +201,7 @@ abstract class BinaryTimerHeap extends TimerHeap {
     if size > 0 then heap(0).heapKey else -1
   }
 
-  final def debugTimerState() = editing {
+  private[io] final def debugTimerState(): String = editing {
     heap.iterator.take(size).mkString("[", ", ", "]")
   }
 

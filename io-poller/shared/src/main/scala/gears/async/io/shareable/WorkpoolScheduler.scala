@@ -346,6 +346,9 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
 
 object WorkpoolScheduler {
 
+  /** Operation scheduled by `WorkpoolScheduler`: supports per-submission timeouts (`setTimeout`/`clearTimeout`) and
+    * suspending the performer until settled (`parkUntilSettled`).
+    */
   trait AsyncOp extends TimerOp {
     def setTimeout(timeoutMillis: Long): Unit
 
