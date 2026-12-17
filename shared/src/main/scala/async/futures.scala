@@ -190,10 +190,12 @@ object Future:
         val lock: Listener.ListenerLock | Null = this
         def complete(data: T, source: Async.Source[T]): Unit =
           // might have missed the cancelled -> but we ignore it -> still cancelled = false
-          ac.support.resumeAsync(sus.asInstanceOf[ac.support.Suspension[T | Null, Unit]])(data)
-          sus = null
-          state = stateDone
-          numberedLock.unlock()
+          try ac.support.resumeAsync(sus.asInstanceOf[ac.support.Suspension[T | Null, Unit]])(data)
+          finally
+            // Whatever resuming made of it: the lock is not kept.
+            sus = null
+            state = stateDone
+            numberedLock.unlock()
 
         inline def cancelled = state == stateCancelled
       end AwaitListener
