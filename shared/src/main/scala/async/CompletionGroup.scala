@@ -36,9 +36,12 @@ class CompletionGroup extends Cancellable.Tracking:
     if alreadyCancelled then member.cancel()
 
   /** Remove given member from the members set if it is an element */
-  def drop(member: Cancellable): Unit = synchronized:
-    members -= member
-    if members.isEmpty && cancelWait.isDefined then cancelWait.get.complete(Success(()))
+  def drop(member: Cancellable): Unit =
+    // Whoever waits for the group to be empty is told with the monitor let go: telling them runs their listeners.
+    val emptied = synchronized:
+      members -= member
+      if members.isEmpty then cancelWait else None
+    emptied.foreach(_.complete(Success(())))
 
   def isCancelled = canceled
 

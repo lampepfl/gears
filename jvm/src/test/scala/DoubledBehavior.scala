@@ -76,3 +76,39 @@ class DoubledBehavior extends munit.FunSuite:
     assert(thrown.get().isInstanceOf[IllegalStateException], s"resuming did not fail as it was to: ${thrown.get()}")
     assertEquals(free.get(), java.lang.Boolean.TRUE, "the lock was kept by a wait whose future could not be resumed")
   }
+
+  /** An `Async` that waits by `listener`, which is told on the thread of whoever completes what is waited for. */
+  private class Telling(told: () => Unit, val registered: CountDownLatch)
+      extends Async(using VThreadSupport, VThreadScheduler):
+    def group: CompletionGroup = CompletionGroup.Unlinked
+    def withGroup(group: CompletionGroup): Async = this
+    def await[T](src: Async.Source[T]): T =
+      val got = new AtomicReference[Option[T]](None)
+      val done = new CountDownLatch(1)
+      src.onComplete(Listener: (data, _) =>
+        told()
+        got.set(Some(data))
+        done.countDown())
+      registered.countDown()
+      done.await()
+      got.get().get
+
+  test("a group is free as it tells whoever waits for it to be empty") {
+    val group = CompletionGroup()
+    val member = Cancellable.Tracking()
+    member.link(group)
+    val free = new AtomicReference[java.lang.Boolean | Null](null)
+    val registered = new CountDownLatch(1)
+    val telling = Telling(() => free.set(elsewhere(group.add(Cancellable.Tracking()))), registered)
+    val waited = new CountDownLatch(1)
+    val waiter = new Thread(() =>
+      group.waitCompletion()(using telling)
+      waited.countDown()
+    )
+    waiter.setDaemon(true)
+    waiter.start()
+    assert(registered.await(10, TimeUnit.SECONDS), "nothing waited for the group")
+    member.unlink() // the last of the group goes, on this thread, which tells whoever waits
+    assert(waited.await(20, TimeUnit.SECONDS), "whoever waited for the group was not told that it was empty")
+    assertEquals(free.get(), java.lang.Boolean.TRUE, "the group was held as it told whoever waited for it")
+  }
