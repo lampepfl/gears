@@ -164,6 +164,7 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     if (exposed || hasDeadline) && outcomeOf(result.get()) == null then
       if !settleCancelled() then Parking.parkUncancelled(this): Unit
 
+  /** Whether the performer requested cancellation while this operation was claimed. */
   protected def cancelledDuringWork: Boolean = {
     _cancelLater
   }
@@ -215,19 +216,17 @@ abstract class AbstractTimerHeapOp private[shareable] ()
 
   // TimerOp implementation
 
-  // Both are written by the performer alone, one performance at a time, and read by whichever worker's heap holds the
-  // op: volatile, with no lock, as each is read on its own, and a heap asks for the deadline with its own lock held.
+  // `worker` and `timeoutDeadline` are written only by the performer (one submission at a time) and read by whichever
+  // worker's timer heap holds this op. `@volatile` suffices without an extra lock: each field is read independently,
+  // and the timer heap reads the deadline while holding its own lock.
 
   /** The timer heap currently holding this operation, or `null`. */
   @volatile private var worker: TimerHeap.TimerSource | Null = null
 
   @volatile private var timeoutDeadline = -1L
 
-  def minDeadline: Long = timeoutDeadline
-
-  final def deadlineNow: Long = minDeadline
-
-  def ownDeadline: Long = -1L
+  /** Intrinsic deadline of this operation (valid only when `hasOwnDeadline` is `true`). */
+  protected def ownDeadline: Long = -1L
 
   /** Whether `ownDeadline` is valid (`ownDeadline` itself cannot use a negative sentinel since `System.nanoTime()`
     * values can be negative).
@@ -235,6 +234,13 @@ abstract class AbstractTimerHeapOp private[shareable] ()
   protected def hasOwnDeadline: Boolean = false
 
   final override def hasDeadline: Boolean = hasOwnDeadline || timeoutDeadline >= 0
+
+  final def deadlineNow: Long =
+    if !hasOwnDeadline then timeoutDeadline
+    else
+      val own = ownDeadline
+      val limit = timeoutDeadline
+      if limit >= 0 then math.min(limit, own) else own
 
   final def claimAtDeadline(): Boolean = {
     claim.compareAndSet(null, TimerHeapOp.TimerFired)
@@ -302,12 +308,11 @@ abstract class AbstractTimerHeapOp private[shareable] ()
     */
   final def timerWakeup(resumedAt: Long): Unit =
     val timeoutDeadline0 = timeoutDeadline
-    val ownDeadline0 = ownDeadline
     // The limit decides only if it has passed and came first: at a tie the op has made its own deadline.
     // A throwing `wakeup` becomes the outcome, so that the op is settled whatever happens.
     val result =
       try
-        if timeoutDeadline0 >= 0 && resumedAt >= timeoutDeadline0 && (ownDeadline0 < 0 || timeoutDeadline0 < ownDeadline0)
+        if timeoutDeadline0 >= 0 && resumedAt >= timeoutDeadline0 && (!hasOwnDeadline || timeoutDeadline0 < ownDeadline)
         then Failure(new TimeoutException("operation timed out"))
         else wakeup(resumedAt)
       catch
