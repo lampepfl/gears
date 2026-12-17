@@ -32,8 +32,10 @@ class CompletionGroup extends Cancellable.Tracking:
   def add(member: Cancellable): Unit =
     if register(member) then member.cancel()
 
-  /** Adds `member`, and says whether the group was cancelled already: `member` is then to be cancelled by whoever calls
-    * this, with no monitor held.
+  /** Adds `member` to the current group. Note that the caller has to manually cancel the member if this function
+    * returns `true`.
+    * @return
+    *   Whether the group has already been cancelled.
     */
   private[async] def register(member: Cancellable): Boolean = synchronized:
     members += member // Add this member no matter what since we'll wait for it still

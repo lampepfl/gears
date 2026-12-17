@@ -11,12 +11,14 @@ trait Cancellable:
   /** Add this cancellable to the given group after removing it from the previous group in which it was.
     */
   def link(group: CompletionGroup): this.type =
-    // What a cancelled group does to what joins it is done with this monitor let go: cancelling may go a long way.
+    // First do a simple link that requires holding the monitor, then cancel (if needed) without holding.
     if linkOnly(group) then cancel()
     this
 
-  /** Moves this to `group`, and says whether the group was cancelled already, which whoever calls this then does to
-    * this (`cancel`), holding no monitor.
+  /** Moves this to `group`.
+    * @return
+    *   whether the group has already been cancelled, in which case the caller should cancel this, without holding the
+    *   monitor.
     */
   protected final def linkOnly(group: CompletionGroup): Boolean = synchronized:
     if this.group != null then this.group.drop(this)

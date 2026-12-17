@@ -32,8 +32,10 @@ class Timer(tickDuration: Duration) extends Cancellable {
   private object Source extends Async.OriginalSource[this.TimerEvent] {
     private val listeners = mutable.Set[Listener[TimerEvent]]()
 
-    /** Those that listen, who listen no more. */
-    private def taken(): List[Listener[TimerEvent]] =
+    /** Removes and returns every listener. Takes the monitor itself, which is reentrant, so that it is safe whether or
+      * not the caller already holds it.
+      */
+    private def taken(): List[Listener[TimerEvent]] = synchronized:
       val all = listeners.toList
       listeners.clear()
       all

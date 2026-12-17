@@ -229,10 +229,7 @@ object Async extends AsyncImpl:
   /** An original source has a standard definition of [[Source.onComplete onComplete]] in terms of [[Source.poll poll]]
     * and [[OriginalSource.addListener addListener]].
     *
-    * That definition polls with the instance's monitor held, and so tells a listener with it held: a listener that is
-    * told may ask for other locks and for other sources' monitors. A source that can complete a listener as it is added
-    * should say what `onComplete` is itself, as futures and timers do: find out under the monitor, and tell the
-    * listener with it let go.
+    * OriginalSource uses a monitor underneath, and may hold onto the monitor while the listener's callback is run.
     *
     * Implementations should be the resource owner to handle listener queue and completion using an object monitor on
     * the instance.
