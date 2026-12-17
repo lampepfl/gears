@@ -62,7 +62,7 @@ class Timer(tickDuration: Duration) extends Cancellable {
           false
       }
       if late then k.completeNow(TimerEvent.Cancelled, this): Unit
-    override def dropListener(k: Listener[TimerEvent]): Unit = (listeners -= k): Unit
+    override def dropListener(k: Listener[TimerEvent]): Unit = synchronized(listeners -= k): Unit
     override protected def addListener(k: Listener[TimerEvent]): Unit = synchronized(listeners += k): Unit
   }
 

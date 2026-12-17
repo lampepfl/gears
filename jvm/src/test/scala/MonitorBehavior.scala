@@ -55,3 +55,29 @@ class MonitorBehavior extends munit.FunSuite:
     timer.cancel()
     told.check("that the timer was cancelled")
   }
+
+  // The listeners of a timer are guarded by its source's monitor: one is not dropped while another thread has it, as
+  // a tick does while it takes them.
+  test("a timer's listener is not dropped while the timer's monitor is another's, and is not told once it is") {
+    Async.blocking:
+      val timer = Timer(10.millis)
+      val told = new CountDownLatch(1)
+      val listener: Listener[timer.TimerEvent] = Listener((_, _) => told.countDown())
+      timer.src.onComplete(listener)
+      val dropped = new CountDownLatch(1)
+      val dropping = new Thread(() =>
+        timer.src.dropListener(listener)
+        dropped.countDown()
+      )
+      dropping.setDaemon(true)
+      val through = timer.src.synchronized:
+        dropping.start()
+        dropped.await(2, TimeUnit.SECONDS)
+      assert(!through, "a listener was dropped from a timer whose monitor was another thread's")
+      assert(dropped.await(10, TimeUnit.SECONDS), "a listener was not dropped once the monitor was free")
+      val running = Future(timer.run())
+      try assert(!told.await(200, TimeUnit.MILLISECONDS), "a listener that was dropped was told of a tick")
+      finally
+        timer.cancel()
+        running.awaitResult
+  }
