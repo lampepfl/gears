@@ -18,6 +18,13 @@ import scala.util.Try
 
 import WorkpoolScheduler.{AsyncOp, ReentrantOp}
 
+/** Base `Scheduler` and `Io` implementation managing a fixed pool of `workers` event-loop `Worker`s driven by pooled
+  * `WorkerThread`s. Coordinates task submission, work-stealing, timer scheduling, handle ownership and shutdown, spare
+  * driver threads for workers that step out to block, fatal-error propagation, and optional starvation monitoring
+  * (`onStarvation`).
+  *
+  * Subclasses supply `makeWorker`, `selectWorker`, and suspension support.
+  */
 abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & ReentrantOp }](
     val backend: Backend { type Interface <: I },
     val ops: I,
@@ -161,10 +168,9 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
             reported(i) = false
             stuck(i) = false
           else
-            // With nothing waiting it keeps nothing, however long its turn: counted from when something next does,
-            // which is the first look to find it so. Not from the look before: all that one knew is that nothing
-            // waited then, and a monitor kept from running for as long as the threshold, as on a busy machine, would
-            // otherwise report a worker whose task came a moment ago.
+            // A long turn with nothing waiting is not starvation; start the clock on the first poll that observes
+            // waiting work (`!stuck(i)`), not from the previous poll. Otherwise, if the monitor thread is delayed
+            // past `threshold` (e.g. on a busy machine), a task that just arrived would be reported as starved.
             if !reported(i) && (!waiting || !stuck(i)) then seenSince(i) = now
             stuck(i) = waiting
           i += 1
@@ -230,8 +236,8 @@ abstract class WorkpoolScheduler[I <: Interface { type Op <: AsyncOp & Reentrant
   override def performWithin(op: Op, timeoutMillis: Long)(using Async): Unit = {
     op.performWith {
       var worker = selectWorker()
-      // An op that is done as it is tried never gives its worker up: a future whose ops are always ready, a read at
-      // the end of a stream for one, would keep it from every other task, its timers and its handles' events.
+      // An op that completes immediately never yields its worker: a future whose ops are always ready (e.g. reading
+      // at EOF) would monopolize the worker and starve other tasks, timers, and handle events.
       if budgetSpent(worker) then
         `yield`()
         worker = selectWorker() // the future may go on elsewhere

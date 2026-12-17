@@ -52,7 +52,7 @@ import scala.concurrent.duration.FiniteDuration
 sealed trait EventPollingOp extends BackendOp[EventPoller]:
 
   /** Registers this operation on `worker`'s timer heap (see `EventPoller.Timer`). */
-  final def _holdTimer(worker: EventPoller): Unit = worker.addTimer(this)
+  protected final def holdTimer(worker: EventPoller): Unit = worker.addTimer(this)
 
 sealed trait EventPollingReadinessOp extends EventPollingOp, BackendOp.Readiness[EventPoller]
 

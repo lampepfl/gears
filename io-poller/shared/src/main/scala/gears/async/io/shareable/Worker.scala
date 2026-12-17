@@ -181,6 +181,7 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     */
   private val ready = new java.util.ArrayDeque[Continuation[?, ?]]
 
+  /** Push into prioritized resume queue. */
   private[shareable] def resumeNext[T, R](suspension: Suspension[T, R], value: T): Unit =
     ready.addLast(Continuation(suspension, value))
 

@@ -7,5 +7,5 @@ import gears.async.io.shareable.TimerHeapOp
 /** Mixin for test operations allowing them to be registered on any `TimerSource` accepting `Self`. */
 private[io] trait HeldOnOwnKind[Self <: TimerOp] extends TimerHeapOp { self: Self =>
   type Source = TimerSource { type Timer >: Self }
-  final def _holdTimer(source: Source): Unit = source.addTimer(this)
+  protected final def holdTimer(source: Source): Unit = source.addTimer(this)
 }

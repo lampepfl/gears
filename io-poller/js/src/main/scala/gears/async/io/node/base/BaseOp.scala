@@ -12,7 +12,7 @@ import scala.util.Failure
   * timeouts, and cancellation, with timers registered on `NodeSource`.
   */
 trait BaseOp extends shareable.BackendOp[NodeSource.type] {
-  final def _holdTimer(source: NodeSource.type): Unit = source.addTimer(this)
+  protected final def holdTimer(source: NodeSource.type): Unit = source.addTimer(this)
 
   /** Returns whether the last submission suspended its performer (yielding a turn to Node's event loop). */
   def suspendedPerformer: Boolean

@@ -31,6 +31,9 @@ object TimerHeapOp {
   type Outcome = Try[Unit] | CancelledSentinel.type
 }
 
+/** An async, reentrant `WorkpoolScheduler` operation whose deadline or timeout can be held on a backend `TimerSource`
+  * (`Source`) via `holdTimerOn` and later removed by `clearTimeout`.
+  */
 trait TimerHeapOp extends WorkpoolScheduler.AsyncOp, WorkpoolScheduler.ReentrantOp {
 
   /** Timer source type that can hold this operation's deadline or timeout (its backend's workers). */
@@ -39,7 +42,7 @@ trait TimerHeapOp extends WorkpoolScheduler.AsyncOp, WorkpoolScheduler.Reentrant
   /** Registers this operation directly on `source`'s timer heap. Implemented by each backend; callers should use
     * `holdTimerOn`.
     */
-  def _holdTimer(source: Source): Unit
+  protected def holdTimer(source: Source): Unit
 
   /** Registers this timed operation on `source`'s timer heap so `clearTimeout` can later remove it; the sole entry
     * point for adding an operation to a timer heap.
@@ -267,7 +270,7 @@ abstract class AbstractTimerHeapOp private[shareable] ()
   final def holdTimerOn(source: Source): Unit = {
     // Before it is there: `clearTimeout` must know where to take it from, whatever comes of putting it.
     worker = source
-    _holdTimer(source)
+    holdTimer(source)
   }
 
   /** Removes this operation from its timer heap. Leaves `timeoutDeadline` intact until the next `setTimeout` so an
