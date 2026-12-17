@@ -23,19 +23,21 @@ class DoubledBehavior extends munit.FunSuite:
     thread.start()
     ended.await(5, TimeUnit.SECONDS)
 
-  /** The JVM's support, but that resuming fails while `failing` is set. */
+  private val of = ThreadedSupport.support
+
+  /** The platform's support, but that resuming fails while `failing` is set. */
   private object Failing extends AsyncSupport:
     val failing = new AtomicBoolean(false)
-    type Scheduler = VThreadScheduler.type
-    type Label[R] = VThreadSupport.Label[R]
-    type Suspension[-T, +R] = VThreadSupport.Suspension[T, R]
-    def boundary[R](body: Label[R] ?=> R): R = VThreadSupport.boundary(body)
-    def suspend[T, R](body: Suspension[T, R] => R)(using Label[R]): T = VThreadSupport.suspend(body)
+    type Scheduler = of.Scheduler
+    type Label[R] = of.Label[R]
+    type Suspension[-T, +R] = of.Suspension[T, R]
+    def boundary[R](body: Label[R] ?=> R): R = of.boundary(body)
+    def suspend[T, R](body: Suspension[T, R] => R)(using Label[R]): T = of.suspend(body)
     override private[async] def resumeAsync[T, R](suspension: Suspension[T, R])(arg: T)(using s: Scheduler): Unit =
       if failing.get() then throw new IllegalStateException("resuming failed, as the test had it do")
-      VThreadSupport.resumeAsync(suspension)(arg)
+      of.resumeAsync(suspension)(arg)
     override private[async] def scheduleBoundary(body: Label[Unit] ?=> Unit)(using s: Scheduler): Unit =
-      VThreadSupport.scheduleBoundary(body)
+      of.scheduleBoundary(body)
 
   /** A source that hands what listens to it to the test, which completes it by hand. */
   private class Handed extends Async.Source[Int]:
@@ -53,9 +55,8 @@ class DoubledBehavior extends munit.FunSuite:
     val free = new AtomicReference[java.lang.Boolean | Null](null)
     // The future is never resumed, so the scope it is in never ends: it is on a thread that is left behind.
     val scope = new Thread(() =>
-      given Failing.type = Failing
-      given Failing.Scheduler = VThreadScheduler
-      Async.blocking:
+      val scheduler: Failing.Scheduler = ThreadedSupport.scheduler
+      Async.blocking(using Async.FromSync.BlockingWithLocks(using Failing, scheduler)):
         val source = new Handed
         Future(source.awaitResult)
         source.listening.await()
@@ -79,7 +80,7 @@ class DoubledBehavior extends munit.FunSuite:
 
   /** An `Async` that waits by `listener`, which is told on the thread of whoever completes what is waited for. */
   private class Telling(told: () => Unit, val registered: CountDownLatch)
-      extends Async(using VThreadSupport, VThreadScheduler):
+      extends Async(using ThreadedSupport.support, ThreadedSupport.scheduler):
     def group: CompletionGroup = CompletionGroup.Unlinked
     def withGroup(group: CompletionGroup): Async = this
     def await[T](src: Async.Source[T]): T =

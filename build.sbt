@@ -31,17 +31,23 @@ lazy val root =
     )
     .jvmSettings(
       Seq(
-        scalacOptions += "-release:21"
+        scalacOptions += "-release:21",
+        threadedTests
       )
     )
     .nativeSettings(
       Seq(
+        threadedTests,
         nativeConfig ~= { c =>
           c.withMultithreading(true)
         }
       )
     )
     .jsSettings(jsWasmSettings)
+
+// Tests that put threads where they want them, for the two platforms that have threads.
+lazy val threadedTests =
+  Test / unmanagedSourceDirectories += baseDirectory.value / ".." / "shared" / "src" / "test" / "scala-threads"
 
 // Emit ES modules with the Wasm backend, run on Node.js 26+, which supports Wasm and JSPI, including the nested async
 // stack fix.
