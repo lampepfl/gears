@@ -144,9 +144,13 @@ object Future:
         // == Cancellable, to be registered with Async's CompletionGroup (see apply)
         def cancel(): Unit =
           cancelRequest = true // set before tryLock -> other thread will see after releasing lock (if I fail)
-          if numberedLock.tryLock() && state == stateUnused
-          then // if lock is held -> will handle cancellation in complete or release
-            cancelLocked()
+          if numberedLock.tryLock() then
+            // if lock is held -> will handle cancellation in complete or release
+            if state == stateUnused then cancelLocked()
+            else
+              // Taken, and nothing to do with it: completed or cancelled already, or held by this very thread, which
+              // looks at `cancelRequest` as it lets go. It is given back, or whoever next asks for it waits for ever.
+              numberedLock.unlock()
 
         private def cancelLocked(): Unit =
           val cancelledNow =
