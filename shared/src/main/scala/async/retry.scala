@@ -112,15 +112,19 @@ object Retry:
             case max: FiniteDuration => sleep.min(max)
             case _                   => sleep /* infinite maximum */
 
-    /** Decorrelated exponential backoff: randomize between the last delay duration and a multiple of that duration. */
+    /** Decorrelated exponential backoff: randomize between the last delay duration and a multiple of that duration.
+      *
+      * Each delay is longer than the last one, until `maximum` is reached.
+      */
     def deccorelated(maximum: Duration, starting: Duration, multiplier: Double = 3) =
       new Delay:
         def delayFor(failuresCount: Int, lastDelay: FiniteDuration): FiniteDuration =
-          val lowerBound =
-            if failuresCount <= 1 then 0.second else lastDelay
           val upperBound =
             (if failuresCount <= 1 then starting
-             else multiplier * lastDelay).min(maximum)
+             else (multiplier * lastDelay).max(starting)).min(maximum)
+          val lowerBound =
+            if failuresCount <= 1 then 0.second
+            else (lastDelay + 1.milli).min(upperBound) // longer than the last, unless already at the top
           Random.between(lowerBound.toMillis, upperBound.toMillis + 1).millis
 
   /** A randomizer for the delay duration, to avoid accidental coordinated DoS on failures. See [[Jitter]] companion

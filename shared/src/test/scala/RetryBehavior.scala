@@ -96,4 +96,16 @@ class RetryBehavior extends munit.FunSuite {
     decorLoop(1, 0.second, 1.minute)
     decorLoop(0, 5.second, 1.minute)
   }
+
+  test("a decorrelated delay is longer than the last one, until the maximum") {
+    val decor = Delay.deccorelated(1.minute, 1.second, multiplier = 5)
+    // After a zero delay, the next one is picked from (0, starting], not [0, 0].
+    val afterZero = Seq.fill(200)(decor.delayFor(2, 0.second))
+    assert(afterZero.forall(d => d > 0.second && d <= 1.second), afterZero)
+    // In general the last delay is not picked again...
+    val afterSome = Seq.fill(200)(decor.delayFor(2, 100.millis))
+    assert(afterSome.forall(d => d > 100.millis && d <= 1.second), afterSome)
+    // ...except at the maximum, where there is nothing longer to pick.
+    assertEquals(decor.delayFor(5, 1.minute), 1.minute)
+  }
 }
