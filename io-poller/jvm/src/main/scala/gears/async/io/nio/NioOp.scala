@@ -47,7 +47,7 @@ import scala.concurrent.duration.FiniteDuration
 sealed trait NioOp extends BackendOp[NioPoller]:
 
   /** Registers this operation on `worker`'s timer heap (see `NioPoller.Timer`). */
-  final def _holdTimer(worker: NioPoller): Unit = worker.addTimer(this)
+  protected final def holdTimer(worker: NioPoller): Unit = worker.addTimer(this)
 
 sealed trait NioReadinessOp extends NioOp, BackendOp.Readiness[NioPoller]
 
