@@ -30,10 +30,14 @@ class CompletionGroup extends Cancellable.Tracking:
 
   /** Add given member to the members set. If the group has already been cancelled, cancels that member immediately. */
   def add(member: Cancellable): Unit =
-    val alreadyCancelled = synchronized:
-      members += member // Add this member no matter what since we'll wait for it still
-      canceled
-    if alreadyCancelled then member.cancel()
+    if register(member) then member.cancel()
+
+  /** Adds `member`, and says whether the group was cancelled already: `member` is then to be cancelled by whoever calls
+    * this, with no monitor held.
+    */
+  private[async] def register(member: Cancellable): Boolean = synchronized:
+    members += member // Add this member no matter what since we'll wait for it still
+    canceled
 
   /** Remove given member from the members set if it is an element */
   def drop(member: Cancellable): Unit =
@@ -53,6 +57,7 @@ object CompletionGroup:
     override def cancel(): Unit = ()
     override def waitCompletion()(using Async): Unit = ()
     override def add(member: Cancellable): Unit = ()
+    override private[async] def register(member: Cancellable): Boolean = false
     override def drop(member: Cancellable): Unit = ()
   end Unlinked
 

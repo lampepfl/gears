@@ -87,9 +87,13 @@ object Future:
     override def link(group: CompletionGroup): this.type =
       // though hasCompleted is accessible without "synchronized",
       // we want it not to be run while the future was trying to complete.
-      synchronized:
-        if !hasCompleted || group == CompletionGroup.Unlinked then super.link(group)
-        else this
+      val late = synchronized:
+        if !hasCompleted || group == CompletionGroup.Unlinked then linkOnly(group)
+        else false
+      // A group that was cancelled already cancels what joins it: with the monitor let go, since cancelling goes on to
+      // whatever this future has begun.
+      if late then cancel()
+      this
 
     /** Sets the cancellation state and returns `true` if the future has not been completed and cancelled before. */
     protected final def setCancelled(): Boolean =

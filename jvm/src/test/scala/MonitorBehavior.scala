@@ -65,6 +65,31 @@ class MonitorBehavior extends munit.FunSuite:
     told.check("that the timer was cancelled")
   }
 
+  test("a future is free as it is cancelled by a group that was cancelled before it joined") {
+    val group = CompletionGroup()
+    group.cancel()
+    val free = new AtomicReference[java.lang.Boolean | Null](null)
+    val made = new AtomicReference[Future[Int] | Null](null)
+    val future = Future.withResolver[Int]: resolver =>
+      resolver.onCancel: () =>
+        free.set(elsewhere(made.get().nn.onComplete(Listener((_, _) => ()))))
+        resolver.rejectAsCancelled()
+    made.set(future)
+    future.link(group)
+    assertEquals(free.get(), java.lang.Boolean.TRUE, "the future was held as it was cancelled")
+  }
+
+  // Not a future, which says for itself how it is linked: any other thing that can be cancelled.
+  test("what can be cancelled is free as it is cancelled by a group that was cancelled before it joined") {
+    val group = CompletionGroup()
+    group.cancel()
+    val free = new AtomicReference[java.lang.Boolean | Null](null)
+    val member: Cancellable = new Cancellable:
+      def cancel(): Unit = free.set(elsewhere(this.unlink(): Unit))
+    member.link(group)
+    assertEquals(free.get(), java.lang.Boolean.TRUE, "what joined the group was held as it was cancelled")
+  }
+
   // Two races of the same two futures, the one the other way round, each told by the future it has first while the
   // other is: each then goes to drop itself from the future the other is told by. Each listener, as it is told, waits
   // for the other to be told too, so that both threads are where the cycle is before either goes on.
