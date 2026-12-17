@@ -17,13 +17,7 @@ abstract class AbstractMakeTimerOp(duration: FiniteDuration) extends RepeatableA
     initialDeadline = TimerHeap.deadlineAfter(duration.toNanos)
   }
 
-  override def minDeadline: Long = {
-    val sup = super.minDeadline
-    if sup >= 0 then return math.min(sup, initialDeadline)
-    else initialDeadline
-  }
-
-  override def ownDeadline: Long = initialDeadline
+  override protected def ownDeadline: Long = initialDeadline
 
   /** Returns `true` if this timer's deadline has already elapsed (e.g., zero duration), allowing the performer to skip
     * registering it on a timer heap.
@@ -49,14 +43,7 @@ abstract class AbstractMakeDeadlineOp(initial: Long) extends RepeatableAbstractT
     // The worker may be sleeping until the old deadline. If it is moved later, the heap finds out when that comes round.
     if earlier then requestTimersUpdate()
 
-  override def minDeadline: Long = {
-    val sup = super.minDeadline
-    val own = myDeadline.get()
-    if sup >= 0 then return math.min(sup, own)
-    else own
-  }
-
-  override def ownDeadline: Long = myDeadline.get()
+  override protected def ownDeadline: Long = myDeadline.get()
 
   override protected def hasOwnDeadline: Boolean = true
 

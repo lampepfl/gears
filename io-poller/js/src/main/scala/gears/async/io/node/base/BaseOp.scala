@@ -68,7 +68,7 @@ trait CallState extends shareable.AbstractTimerHeapOp, shareable.TimeoutOnWake, 
   protected final def interruptedBy: Throwable | Null =
     if cancelledDuringWork then new GearsCancellationException()
     else {
-      val limit = minDeadline
+      val limit = deadlineNow
       if hasDeadline && System.nanoTime() - limit >= 0 then new TimeoutException(s"$this timed out") else null
     }
 
