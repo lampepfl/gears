@@ -375,7 +375,8 @@ object Async extends AsyncImpl:
                 def release() =
                   numberedLock.unlock()
 
-          var found = false
+          // Read by whichever source comes in, on its own thread.
+          @volatile var found = false
 
           def complete(item: U, src: Async.Source[U]) =
             found = true
