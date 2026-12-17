@@ -1,9 +1,25 @@
 package gears.async.io.shareable
 
+/** Platform-specific event-polling primitive mixed into a `Worker` (via `TimerHeapImpl` and `PoolSource`).
+  *
+  * Waits for I/O readiness, the next timer deadline (`waitForDeadline`), or an external `wake()`, polling without
+  * blocking when `isEmpty()` is `false`. Implementations also receive the current driver thread (`drivenBy`) and report
+  * permanent poll failure via `pollerFailed`.
+  */
 trait Poller extends AutoCloseable {
+
+  /** Worker identifier for diagnostics and logging. */
   protected def id: Int
+
+  /** Interrupts a current or imminent `waitForDeadline` call so the driver re-checks tasks and timers. */
   protected def wake(): Unit
+
+  /** Whether the owner has no immediately runnable work; when `false`, `waitForDeadline` polls without blocking. */
   protected def isEmpty(): Boolean
+
+  /** Polls for readiness events, blocking at most until `deadlineTask` (a `System.nanoTime()` timestamp, or `< 0` for
+    * no deadline) or until `wake()` is called. Polls without blocking if `!isEmpty()` or the deadline has elapsed.
+    */
   protected def waitForDeadline(deadlineTask: Long): Unit
 
   /** Records `thread` as the thread currently driving this poller (the caller of `waitForDeadline`). */
