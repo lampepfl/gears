@@ -24,26 +24,46 @@ class Timer(tickDuration: Duration) extends Cancellable {
     case Tick
     case Cancelled
 
-  private var isCancelled = false
+  // Written with the source's monitor held, as its listeners are.
+  @volatile private var isCancelled = false
 
+  // Its listeners, and whether the timer is cancelled, are guarded by its monitor, and no listener is told with it
+  // held: a listener that is told may ask for other locks, and for the monitors of other sources.
   private object Source extends Async.OriginalSource[this.TimerEvent] {
-    val listeners = mutable.Set[Listener[TimerEvent]]()
-    def tick() = synchronized {
-      listeners.filterInPlace(l =>
-        l.completeNow(TimerEvent.Tick, this)
-        false
-      )
-    }
+    private val listeners = mutable.Set[Listener[TimerEvent]]()
+
+    /** Those that listen, who listen no more. */
+    private def taken(): List[Listener[TimerEvent]] =
+      val all = listeners.toList
+      listeners.clear()
+      all
+
+    def tick(): Unit =
+      val told = synchronized(taken())
+      told.foreach(_.completeNow(TimerEvent.Tick, this))
+
+    def cancelled(): Unit =
+      val told = synchronized {
+        isCancelled = true
+        taken()
+      }
+      told.foreach(_.completeNow(TimerEvent.Cancelled, this))
+
     override def poll(k: Listener[TimerEvent]): Boolean =
-      if isCancelled then k.completeNow(TimerEvent.Cancelled, this)
+      if isCancelled then
+        k.completeNow(TimerEvent.Cancelled, this): Unit
+        true // told, or gone: either way it is not one to be kept
       else false // subscribing to a timer always takes you to the next tick
-    override def dropListener(k: Listener[TimerEvent]): Unit = listeners -= k
-    override protected def addListener(k: Listener[TimerEvent]): Unit =
-      if isCancelled then k.completeNow(TimerEvent.Cancelled, this)
-      else
-        Timer.this.synchronized:
-          if isCancelled then k.completeNow(TimerEvent.Cancelled, this)
-          else listeners += k
+    override def onComplete(k: Listener[TimerEvent]): Unit =
+      val late = synchronized {
+        if isCancelled then true
+        else
+          listeners += k
+          false
+      }
+      if late then k.completeNow(TimerEvent.Cancelled, this): Unit
+    override def dropListener(k: Listener[TimerEvent]): Unit = (listeners -= k): Unit
+    override protected def addListener(k: Listener[TimerEvent]): Unit = synchronized(listeners += k): Unit
   }
 
   /** Ticks of the timer are delivered through this source. Note that ticks are ephemeral. */
@@ -62,10 +82,5 @@ class Timer(tickDuration: Duration) extends Cancellable {
       Source.tick()
       loop()
 
-  override def cancel(): Unit =
-    synchronized { isCancelled = true }
-    src.synchronized {
-      Source.listeners.foreach(_.completeNow(TimerEvent.Cancelled, src))
-      Source.listeners.clear()
-    }
+  override def cancel(): Unit = Source.cancelled()
 }
