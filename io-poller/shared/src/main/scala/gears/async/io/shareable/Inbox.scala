@@ -44,20 +44,27 @@ private[shareable] final class Inbox {
     removed
   }
 
+  /** Marks this inbox as having surplus tasks available for idle workers to steal. */
   def declareSurplus(): Unit = surplus = true
 
+  /** Clears the surplus flag, preventing idle workers from stealing from this inbox. */
   def clearSurplus(): Unit = if surplus then surplus = false
 
   /** Number of tasks currently available for stealing, or `0` if this worker has not signaled surplus work. */
   def spare: Int = if surplus then queued.get() else 0
 
-  /** Called by an idle worker (whose inbox is `thief`) to steal the oldest half of this inbox's tasks if surplus work
-    * has been signaled. Returns one task for the thief to run immediately and places the rest into `thief`, or returns
-    * `null` if nothing can be stolen. Stealing half at once avoids the race where a thief stealing one task at a time
-    * loses most of the batch to the victim worker, while ensuring a merely awake worker does not steal work another
-    * worker is about to run.
+  /** Steals the oldest half of this inbox's tasks into `dest` if surplus work has been signaled.
+    *
+    * Called by an idle worker. Stealing half at once avoids the race where a thief stealing one task at a time loses
+    * most of the batch to the victim worker, while gating on surplus ensures a merely awake worker does not steal work
+    * another worker is about to run.
+    *
+    * @param dest
+    *   the stealing worker's inbox, which receives the remaining stolen tasks.
+    * @return
+    *   one stolen task for the caller to run immediately, or `null` if nothing can be stolen.
     */
-  def takeHalfInto(thief: Inbox): Runnable | Null =
+  def takeHalfInto(dest: Inbox): Runnable | Null =
     if !surplus then null
     else
       var more = (queued.get() + 1) / 2 - 1 // besides the first
@@ -67,7 +74,7 @@ private[shareable] final class Inbox {
           val task = take()
           if task == null then more = 0
           else
-            thief.add(task): Unit
+            dest.add(task): Unit
             more -= 1
       first
 }
