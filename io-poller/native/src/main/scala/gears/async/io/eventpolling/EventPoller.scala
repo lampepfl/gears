@@ -25,10 +25,21 @@ trait EventPoller extends PoolSource {
   /** Human-readable queue name (e.g., `"kqueue"` or `"epoll"`) used in error messages. */
   protected def queueName: String
 
-  /** Updates edge-triggered monitoring of `fd` from bitmask `before` to `after` (`EventPoller.Read`,
-    * `EventPoller.Write`, both, or `0`; one direction changes per call), reporting immediately if already ready. If
-    * `certain` is `true`, throws on error; if `false` (e.g., removing a watch from a descriptor that may already have
-    * closed), operates best-effort.
+  /** Updates edge-triggered monitoring of `fd` from bitmask `before` to `after`.
+    *
+    * One direction changes per call; if `fd` is already ready, readiness is reported immediately.
+    *
+    * @param fd
+    *   the file descriptor to update
+    * @param before
+    *   the previously watched direction bitmask (`0`, [[EventPoller.Read]], [[EventPoller.Write]], or both)
+    * @param after
+    *   the new direction bitmask (`0`, [[EventPoller.Read]], [[EventPoller.Write]], or both)
+    * @param certain
+    *   if `true`, throw on failure; if `false` (e.g., removing a watch from a descriptor that may already have closed),
+    *   operate best-effort
+    * @throws java.io.IOException
+    *   if updating the OS event queue fails while `certain` is `true`
     */
   protected def watch(fd: Int, before: Int, after: Int, certain: Boolean): Unit
 
@@ -163,10 +174,19 @@ trait EventPoller extends PoolSource {
     else giveUp(new IOException(s"$queueName $id gave up after $pollFailures failed polls", failure))
   }
 
+  /** Polls the OS event queue for readiness events and dispatches each via [[report]].
+    *
+    * Polls without blocking via [[lookNow]] when `!isEmpty()` or `deadlineTask` has already elapsed; otherwise probes
+    * with [[lookBeforeWaiting]] before blocking in [[waitFor]] until `deadlineTask` or a [[wake]] call. Handles
+    * `IOException` via `pollFailed`, and falls back to `waitWithoutQueue` after the queue has been given up.
+    *
+    * @param deadlineTask
+    *   `System.nanoTime()` deadline to wait until, or a negative value for no deadline
+    */
   protected final def waitForDeadline(deadlineTask: Long): Unit = {
     val now = System.nanoTime()
-    // A wake-up is reported once, and the worker's budgets may have left work behind after the one that came with it:
-    // then, as when a deadline is already due, this only looks at what the queue has, and does not wait.
+    // Wake-ups are consumed once, and worker turn budgets may leave pending work behind; when `!isEmpty()` (or a
+    // deadline is already due), poll without blocking (`timeout = 0`) instead of waiting.
     val timeout =
       if !isEmpty() then 0L
       else if deadlineTask >= 0 then Math.max(deadlineTask - now, 0)
@@ -180,8 +200,8 @@ trait EventPoller extends PoolSource {
           val found =
             if timeout == 0 then lookNow()
             else
-              // About to wait, but first a look: under load something is there already, and a wait costs more, as
-              // it tells the GC that the thread is leaving (see `Unblocked`) and puts it to sleep.
+              // Probe non-blockingly first: under load events are often already ready, avoiding the GC safepoint
+              // transition (see `Unblocked`) and thread sleep cost of `waitFor`.
               val ready = lookBeforeWaiting()
               if ready > 0 then ready else waitFor(timeout)
           pollFailures = 0
