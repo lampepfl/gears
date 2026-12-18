@@ -19,6 +19,9 @@ trait TerminationContract extends FunSuite {
   /** The `--backend` names to check. */
   def backends: List[String]
 
+  /** The signals that tell a process to end, with their numbers. */
+  def signals: List[(String, Int)] = List("SIGTERM" -> 15, "SIGINT" -> 2, "SIGHUP" -> 1)
+
   /** The Node executable that runs the driver script. */
   def node: String = "node"
 
@@ -67,7 +70,7 @@ trait TerminationContract extends FunSuite {
 
   for
     name <- backends
-    (signal, number) <- List("SIGTERM" -> 15, "SIGINT" -> 2)
+    (signal, number) <- signals
   do {
     test(s"a process sent $signal cancels its program, which unwinds and does not return ($name)") {
       val (status, lines) = told(name, "await", signal)

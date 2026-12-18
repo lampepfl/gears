@@ -9,9 +9,9 @@ import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 /** Cancels the programs that are running (`Io.run`) when the process is told to end, and ends the process once they
   * have unwound.
   *
-  * Scala.js has no shutdown hooks. So while a program runs, `SIGINT` and `SIGTERM` are listened for, and `process.exit`
-  * is replaced by one that cancels the programs first. The process ends with 128 plus the signal's number, or with the
-  * status `process.exit` was given. A caller of `process.exit` is returned to, unlike Node's own.
+  * Scala.js has no shutdown hooks. So while a program runs, `SIGINT`, `SIGTERM` and `SIGHUP` are listened for, and
+  * `process.exit` is replaced by one that cancels the programs first. The process ends with 128 plus the signal's
+  * number, or with the status `process.exit` was given. A caller of `process.exit` is returned to, unlike Node's own.
   *
   * A program that has not unwound after `Grace` is left behind, with a message. Outside Node, as in a browser, this
   * does nothing.
@@ -35,6 +35,7 @@ private[io] object Termination {
 
   private val interrupted: js.Function0[Unit] = () => terminate(128 + 2)
   private val terminated: js.Function0[Unit] = () => terminate(128 + 15)
+  private val hungUp: js.Function0[Unit] = () => terminate(128 + 1)
 
   // Replaces `process.exit`. Given no status, it uses `process.exitCode`, as Node does.
   private val exiting: js.Function1[js.UndefOr[Int], Unit] = asked =>
@@ -50,6 +51,7 @@ private[io] object Termination {
     if active.isEmpty && status < 0 then {
       process.on("SIGINT", interrupted)
       process.on("SIGTERM", terminated)
+      process.on("SIGHUP", hungUp)
       exit = process.exit
       process.exit = exiting
     }
@@ -69,6 +71,7 @@ private[io] object Termination {
     } else if active.isEmpty then {
       process.off("SIGINT", interrupted)
       process.off("SIGTERM", terminated)
+      process.off("SIGHUP", hungUp)
       process.exit = exit
       exit = null
     }
