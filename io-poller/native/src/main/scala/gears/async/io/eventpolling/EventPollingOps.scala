@@ -32,6 +32,7 @@ import gears.async.io.shareable.LendingPool
 import java.nio.ByteBuffer
 import scala.concurrent.duration.FiniteDuration
 
+/** Base [[Interface]] for the Scala Native event-polling backend, defining [[EventPollingOp]] and timer factories. */
 sealed trait EventPollingInterface extends Interface {
   override type Op = EventPollingOp
 
@@ -43,16 +44,19 @@ sealed trait EventPollingInterface extends Interface {
   override def deadlineTimer(nanoTime: Long): EventPollingDeadlineOp & Repeatable = EventPollingMakeDeadline(nanoTime)
 }
 
+/** [[Pipes]] capability creating anonymous POSIX pipes via [[EventPollingPipeOp]]. */
 sealed trait EventPollingPipeOps extends Pipes { self: EventPollingByteStreams & EventPollingInterface =>
   override def pipe(read: Slot[Readable], write: Slot[Writable]): EventPollingPipeOp = EventPollingMakePipe(read, write)
 }
 
+/** [[Handles]] capability binding `Handle` to [[EventPollingHandle]] and providing coordinated close operations. */
 sealed trait EventPollingHandles extends Handles { self: EventPollingInterface =>
   override type Handle = EventPollingHandle
 
   override def close(handle: EventPollingHandle): EventPollingCloseOp = EventPollingCloseHandle(handle)
 }
 
+/** [[ByteStreams]] capability dispatching regular files to off-thread ops and pollable streams to [[EventPoller]]. */
 sealed trait EventPollingByteStreams extends ByteStreams { self: EventPollingInterface & EventPollingHandles =>
   override type Readable = EventPollingReadable
   override type Writable = EventPollingWritable
@@ -119,6 +123,7 @@ sealed trait EventPollingSocketOptions extends SocketOptionOps { self: EventPoll
       case _ => throw new IllegalArgumentException(s"$option applies to sockets, not $handle")
 }
 
+/** Shared [[StreamSockets]] operations (accept, half-close, local/peer addresses) for IP and Unix stream sockets. */
 sealed trait EventPollingStreamSockets extends StreamSockets {
   self: EventPollingInterface & EventPollingHandles & EventPollingByteStreams =>
   override type Connection = EventPollingConnection
@@ -143,6 +148,7 @@ sealed trait EventPollingStreamSockets extends StreamSockets {
     EventPollingSockets.addressOf(handle, peer = true)
 }
 
+/** [[IpStreams]] capability for opening IPv4/IPv6 TCP connections and listeners. */
 sealed trait EventPollingIpStreams extends IpStreams {
   self: EventPollingInterface & EventPollingHandles & EventPollingByteStreams & EventPollingStreamSockets &
     EventPollingSocketOptions =>
@@ -166,6 +172,7 @@ sealed trait EventPollingIpStreams extends IpStreams {
   }
 }
 
+/** [[UnixStreams]] capability for opening Unix domain stream connections and listeners. */
 sealed trait EventPollingUnixStreams extends UnixStreams {
   self: EventPollingInterface & EventPollingHandles & EventPollingByteStreams & EventPollingStreamSockets &
     EventPollingSocketOptions =>
@@ -189,6 +196,7 @@ sealed trait EventPollingUnixStreams extends UnixStreams {
   }
 }
 
+/** [[IpDatagrams]] capability for bound and connected IPv4/IPv6 UDP datagram sockets. */
 sealed trait EventPollingIpDatagrams extends IpDatagrams {
   self: EventPollingInterface & EventPollingHandles & EventPollingSocketOptions =>
   override type BoundDatagram = EventPollingBoundDatagram
@@ -255,6 +263,7 @@ sealed trait EventPollingIpDatagrams extends IpDatagrams {
     EventPollingSockets.addressOf(handle, peer = true).asInstanceOf[IpSocketAddress]
 }
 
+/** [[UnixDatagrams]] capability for bound and connected Unix domain datagram sockets. */
 sealed trait EventPollingUnixDatagrams extends UnixDatagrams {
   self: EventPollingInterface & EventPollingHandles & EventPollingSocketOptions =>
   override type UnixBoundDatagram = EventPollingUnixBoundDatagram
@@ -326,12 +335,14 @@ sealed trait EventPollingUnixDatagrams extends UnixDatagrams {
     EventPollingSockets.addressOf(handle, peer = true).asInstanceOf[UnixAddress]
 }
 
+/** [[Blocking]] capability running arbitrary blocking closures off worker threads. */
 sealed trait EventPollingBlockingOps extends Blocking { self: EventPollingInterface =>
   override def blocking(body: () => Unit): EventPollingOp = EventPollingBlocking(body)
   override def blocking[A <: AnyRef](body: () => A, into: Slot[A]): EventPollingOp =
     EventPollingBlockingValue(body, into)
 }
 
+/** [[RegularFiles]] capability for opening, positional reading/writing, and syncing regular files off-thread. */
 sealed trait EventPollingRegularFiles extends RegularFiles {
   self: EventPollingInterface & EventPollingHandles & EventPollingByteStreams =>
   override type File = EventPollingFile
@@ -352,10 +363,12 @@ sealed trait EventPollingRegularFiles extends RegularFiles {
   override def sync(handle: EventPollingFile): EventPollingOp & Repeatable = EventPollingFileSync(handle)
 }
 
+/** [[Resolving]] capability performing host-name lookups via POSIX `getaddrinfo` off worker threads. */
 sealed trait EventPollingResolving extends Resolving { self: EventPollingInterface =>
   override def resolve(host: String, into: Slot[List[IpAddress]]): EventPollingOp = EventPollingResolve(host, into)
 }
 
+/** [[Fifos]] capability opening named pipes (FIFOs) in non-blocking mode for reading or writing. */
 sealed trait EventPollingFifos extends Fifos {
   self: EventPollingInterface & EventPollingHandles & EventPollingByteStreams =>
   override def openFifoForReading(path: String, into: Slot[EventPollingReadable]): EventPollingOp =
@@ -365,6 +378,7 @@ sealed trait EventPollingFifos extends Fifos {
     EventPollingOpenFifo[EventPollingWritable](path, write = true, into)(new FifoWrite(_, _))
 }
 
+/** Complete Scala Native event-polling [[Interface]] combining all supported POSIX I/O capability traits. */
 object EventPollingOps
     extends EventPollingInterface,
       EventPollingHandles,
