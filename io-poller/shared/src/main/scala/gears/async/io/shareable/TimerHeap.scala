@@ -49,6 +49,10 @@ object TimerHeap {
     * `claimAtDeadline` succeeds.
     */
   trait TimerOp {
+
+    /** Current deadline in `System.nanoTime()` nanoseconds (ignored when `hasDeadline` is `false`). May change while
+      * queued: moving it earlier requires `TimerSource.notifyDeadlineChange`, whereas postponing it is handled lazily.
+      */
     def deadlineNow: Long
 
     /** Called under the heap's lock when this timer becomes due. Returning `true` grants the heap the claim to fire

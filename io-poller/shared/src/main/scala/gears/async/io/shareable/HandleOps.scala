@@ -13,6 +13,9 @@ abstract class ImmediateOp extends SingleUseAbstractTimerHeapOp, TimeoutOnWake {
   def perform(owner: HandleOwner): Unit
 }
 
+/** Single-use operation that closes `handle`, completing immediately if idle or parking until in-flight claimed work
+  * finishes (respecting any configured deadline). Backends pair subclasses with `BackendOp.Close`.
+  */
 abstract class AbstractCloseOp(val handle: BaseHandle)
     extends SingleUseAbstractTimerHeapOp,
       TimeoutOnWake,
