@@ -10,6 +10,7 @@ import gears.async.io.testkit.HostThreads
   * by `TerminationContract`. `how` says what the program is doing when the process is told to end:
   *   - `await`: waiting on a plain await.
   *   - `busy`: computing for two seconds, then waiting. It prints `computed` in between.
+  *   - `yields`: computing without end, yielding as it goes.
   *   - `stuck`: waiting where gears cannot cancel it.
   */
 object GearsWaitToEnd {
@@ -25,8 +26,10 @@ object GearsWaitToEnd {
           while System.nanoTime() < until do ()
           println("computed")
           never()
-        case "stuck" => HostThreads.waitForever()
-        case other   => throw new IllegalArgumentException(s"Unknown way to wait `$other`; try await, busy, stuck")
+        case "yields" => while true do io.`yield`()
+        case "stuck"  => HostThreads.waitForever()
+        case other    =>
+          throw new IllegalArgumentException(s"Unknown way to wait `$other`; try await, busy, yields, stuck")
       }
       println("went on")
     } finally println("unwound")

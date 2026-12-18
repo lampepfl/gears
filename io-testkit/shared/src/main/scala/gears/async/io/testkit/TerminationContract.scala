@@ -80,6 +80,14 @@ trait TerminationContract extends FunSuite {
       assertEquals(said(lines), List("ready", "computed", "unwound"))
       assertEquals(status, 128 + number)
     }
+
+    test(
+      s"a program that computes without end is cancelled where it yields, when its process is sent $signal ($name)"
+    ) {
+      val (status, lines) = told(name, "yields", signal)
+      assertEquals(said(lines), List("ready", "unwound"))
+      assertEquals(status, 128 + number)
+    }
   }
 
   for name <- backends do

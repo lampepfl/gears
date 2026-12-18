@@ -2,6 +2,7 @@ package gears.async.io.nio
 
 import gears.async.Async
 import gears.async.Cancellable
+import gears.async.GearsCancellationException
 import gears.async.io.Backend
 import gears.async.io.shareable.BackendOp
 import gears.async.io.shareable.HandleOwner
@@ -53,7 +54,13 @@ abstract class NioScheduler(
   override def schedule(delay: FiniteDuration, body: Runnable): Cancellable =
     super.schedule(delay, () => execute(body))
 
-  override def `yield`()(using Async): Unit = Thread.`yield`()
+  /** Yields the caller's virtual thread. Throws a cancellation if the caller has been cancelled, so a computation that
+    * yields as it goes can be cancelled.
+    */
+  override def `yield`()(using async: Async): Unit = {
+    if async.group.isCancelled then throw new GearsCancellationException()
+    Thread.`yield`()
+  }
 
   override def makeWorker(id: Int, owner: HandleOwner): NioWorker = new NioWorker(id, owner)
 
