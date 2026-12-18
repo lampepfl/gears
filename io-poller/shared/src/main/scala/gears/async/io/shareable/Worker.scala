@@ -338,7 +338,7 @@ abstract class Worker(val id: Int, final val handleOwner: HandleOwner) extends T
     */
   def loop(): Unit = {
     val drive = drives
-    drivenBy(Thread.currentThread())
+    setDrivingThread(Thread.currentThread())
     while !stopped || !isEmpty() do
       turns += 1
       if wakePending.get() then wakePending.set(false)
