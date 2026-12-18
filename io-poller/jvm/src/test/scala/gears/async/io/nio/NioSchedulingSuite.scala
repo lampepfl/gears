@@ -233,7 +233,7 @@ class NioSchedulingSuite extends munit.FunSuite {
     )
   }
 
-  test("on the JDK's threads blocking code and a file's calls run on the future's own thread; on the pool, off it") {
+  test("blocking code runs off the future's thread, on a thread of the platform's: on the JDK's threads and the pool") {
     def bodyThread(backend: Backend { type Interface = NioOps.type }): (Thread, Thread) =
       Io.run(using backend) { io ?=>
         Future {
@@ -242,10 +242,11 @@ class NioSchedulingSuite extends munit.FunSuite {
           (Thread.currentThread(), body.nn)
         }.await
       }
-    val (future, body) = bodyThread(NioBackend)
-    assert(future eq body)
-    val (carried, off) = bodyThread(NioPoolBackend)
-    assert(carried ne off)
+    // Not on the future's own virtual thread, though it could wait there: an interrupt would not wake it in a read.
+    for backend <- List[Backend { type Interface = NioOps.type }](NioBackend, NioPoolBackend) do
+      val (future, body) = bodyThread(backend)
+      assert(future ne body)
+      assert(!body.isVirtual, s"blocking code ran on a virtual thread: $body")
   }
 
   test("on the JDK's threads a blocking op's time limit and its cancel still interrupt the body, and wait for it") {
@@ -269,6 +270,68 @@ class NioSchedulingSuite extends munit.FunSuite {
       // The future's thread is left with no interrupt of the op's.
       assert(!Future(Thread.currentThread().isInterrupted()).await)
     }
+  }
+
+  test("on the JDK's threads a blocking op that waits in a read of a file is woken by its time limit and its cancel") {
+    import java.nio.ByteBuffer
+    import java.nio.channels.FileChannel
+    import java.nio.file.Files
+    import java.nio.file.StandardOpenOption.{READ, WRITE}
+    val dir = Files.createTempDirectory("gears-blocking-read")
+    val fifo = dir.resolve("fifo")
+    assertEquals(new ProcessBuilder("mkfifo", fifo.toString).start().waitFor(), 0)
+    // Open for both, so that opening does not wait for a writer, and nothing is ever written: the read waits.
+    val reading = new java.util.concurrent.Semaphore(0) // released as each read is about to begin
+    def waitingRead(): Unit =
+      val channel = FileChannel.open(fifo, READ, WRITE)
+      try
+        reading.release()
+        channel.read(ByteBuffer.allocate(16)): Unit
+      finally channel.close()
+    // A read that is not woken is let go after a while, so that the test fails and does not hang.
+    val release = new Thread(() =>
+      try
+        while true do
+          Thread.sleep(2_000)
+          val channel = FileChannel.open(fifo, WRITE)
+          try channel.write(ByteBuffer.wrap(new Array[Byte](16))): Unit
+          finally channel.close()
+      catch case _: Exception => ()
+    )
+    release.setDaemon(true)
+    release.start()
+    try
+      Io.run(using NioBackend) { io ?=>
+        val ended = new java.util.concurrent.atomic.AtomicReference[Throwable | Null](null)
+        def reader = io.ops.blocking { () =>
+          try waitingRead()
+          catch case e: Throwable => ended.set(e)
+        }
+        val started = System.nanoTime()
+        // Long enough a limit that the read is waiting when it comes, and not only about to.
+        intercept[java.util.concurrent.TimeoutException](io.perform(reader, 500.millis))
+        reading.acquire()
+        val limited = ended.getAndSet(null)
+        assert(
+          limited.isInstanceOf[java.nio.channels.ClosedByInterruptException],
+          s"the time limit left the read: $limited"
+        )
+        val cancelled = Future(io.perform(reader))
+        io.perform(io.ops.blocking(() => reading.acquire()))
+        io.perform(io.ops.timer(300))
+        cancelled.cancel()
+        assert(cancelled.awaitResult.isFailure)
+        val stopped = ended.getAndSet(null)
+        assert(
+          stopped.isInstanceOf[java.nio.channels.ClosedByInterruptException],
+          s"the cancel left the read: $stopped"
+        )
+        assert((System.nanoTime() - started) < 1_900_000_000L, "the reads were not woken, and waited to be let go")
+      }
+    finally
+      release.interrupt()
+      Files.deleteIfExists(fifo)
+      Files.deleteIfExists(dir)
   }
 
   test("what a channel's call did is read as moved, blocked or the end of the stream, its count never wrapped") {
