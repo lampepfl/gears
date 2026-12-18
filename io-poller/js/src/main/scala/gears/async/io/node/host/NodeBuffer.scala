@@ -14,10 +14,10 @@ import scala.scalajs.js.typedarray.byteArray2Int8Array
   */
 private[node] object NodeBuffer {
 
-  // A buffer on the heap is an array of WebAssembly's, which JavaScript cannot reach, and an array converted to one of
-  // JavaScript's goes a byte at a call across. Its bytes go 32 at a call instead, as eight words, the first byte of
-  // each its lowest: poured into a chunk by JavaScript (`NodeGlue.pour`), or handed here by JavaScript, word by word,
-  // as it spills a chunk (`NodeGlue.spill`).
+  // Heap ByteBuffers are backed by a WebAssembly `Array[Byte]` that JS cannot access directly, and converting it to a
+  // JS typed array crosses the Wasm/JS boundary one byte per call. Instead, we transfer up to 32 bytes per call as
+  // eight little-endian 32-bit words: Wasm writes into a JS chunk via `NodeGlue.pour`, and JS feeds chunks back via
+  // `NodeGlue.spill`.
 
   /** Packs up to four bytes (`count`) starting at `bytes(at)` into a little-endian 32-bit word. */
   private inline def word(bytes: Array[Byte], at: Int, count: Int): Int =
