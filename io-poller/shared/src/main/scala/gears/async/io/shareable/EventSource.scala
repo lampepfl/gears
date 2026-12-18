@@ -324,8 +324,7 @@ private[shareable] final class WaiterQueue[S <: EventSource](
     read: Boolean
 ) extends HandleReadiness[S](handle, read) {
 
-  // Not `java.util.ArrayDeque`: see `RingDeque`.
-  private val queue = new RingDeque[ReadinessOp]
+  private val queue = new java.util.ArrayDeque[ReadinessOp]
 
   /** Number of operations in the queue plus the one currently being served by `report` (if any). Written under the
     * lock; read without it for fast-path checks.
@@ -357,8 +356,8 @@ private[shareable] final class WaiterQueue[S <: EventSource](
       try
         startListening(self) {
           if queue.remove(op) then pending -= 1
-          if !queue.isEmpty then
-            stranded = queue.toArray(new Array[ReadinessOp](_))
+          if !queue.isEmpty() then
+            stranded = queue.toArray(WaiterQueue.NoOps)
             queue.clear()
             pending -= stranded.length
         }
@@ -386,7 +385,7 @@ private[shareable] final class WaiterQueue[S <: EventSource](
   private def takeClaimed(): ReadinessOp | Null =
     var taken: ReadinessOp | Null = null
     if handle.getState == HandleState.OpenState then
-      while taken == null && !queue.isEmpty do
+      while taken == null && !queue.isEmpty() do
         val op = queue.pollFirst()
         if op.claimAtReady() then taken = op
         else pending -= 1
@@ -442,7 +441,7 @@ private[shareable] final class WaiterQueue[S <: EventSource](
     * claim, which the close waits for.
     */
   private[shareable] def failWaiters(): Unit =
-    val waiting = synchronized(queue.toArray(new Array[ReadinessOp](_)))
+    val waiting = synchronized(queue.toArray(WaiterQueue.NoOps))
     waiting.foreach(_.handleClosing())
 }
 
