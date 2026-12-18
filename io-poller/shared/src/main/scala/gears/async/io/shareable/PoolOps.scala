@@ -20,7 +20,7 @@ trait PoolSource extends Poller, EventSource {
   /** Thread currently driving this poller; unparked on wake-up when operating without an event queue. */
   @volatile private var waitingThread: Thread | Null = null
 
-  override protected def drivenBy(thread: Thread): Unit = waitingThread = thread
+  override protected def setDrivingThread(thread: Thread): Unit = waitingThread = thread
 
   /** Marks the event queue as permanently failed and notifies the owner via `pollerFailed` (once). */
   protected final def giveUp(failure: IOException): Unit = {
