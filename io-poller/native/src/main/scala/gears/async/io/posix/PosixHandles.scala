@@ -25,6 +25,6 @@ trait PosixPipeOpener[R, W]:
   def makeReadableHandle(fd: Int, owner: HandleOwner): R
   def makeWritableHandle(fd: Int, owner: HandleOwner): W
 
-  final def _pipe(owner: HandleOwner): (R, W) =
+  protected final def pipe(owner: HandleOwner): (R, W) =
     val (readFd, writeFd) = Descriptors.pipe()
     (makeReadableHandle(readFd, owner), makeWritableHandle(writeFd, owner))

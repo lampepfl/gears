@@ -113,10 +113,10 @@ abstract class AbstractStreamReadOp[H <: BaseReadableHandle & ReadinessHandle](h
     extends AbstractReadinessOp[H](handle) {
 
   /** Non-blocking read into `buf`; returns bytes read, `Moved.EndOfStream`, or `Moved.Blocked`. */
-  def _readHandle(handle: H, buf: ByteBuffer): Moved
+  protected def readHandle(handle: H, buf: ByteBuffer): Moved
 
   /** Non-blocking scattering read into `bufs` in order; returns bytes read, `Moved.EndOfStream`, or `Moved.Blocked`. */
-  def _readvHandle(handle: H, bufs: Array[ByteBuffer]): Moved
+  protected def readvHandle(handle: H, bufs: Array[ByteBuffer]): Moved
 
   protected final def isRead: Boolean = true
 }
@@ -129,7 +129,7 @@ abstract class AbstractReadOp[H <: BaseReadableHandle & ReadinessHandle](handle:
     super.onEntry()
     if !buf.hasRemaining() then throw new IllegalArgumentException("A read needs a buffer with room")
 
-  protected final def attempt(): Moved = _readHandle(handle, buf)
+  protected final def attempt(): Moved = readHandle(handle, buf)
 }
 
 /** Scattering stream read filling `bufs` in order. */
@@ -146,7 +146,7 @@ abstract class AbstractScatterReadOp[H <: BaseReadableHandle & ReadinessHandle](
     if !bufs.exists(_.hasRemaining()) then
       throw new IllegalArgumentException("A scattering read needs a buffer with room")
 
-  protected final def attempt(): Moved = _readvHandle(handle, bufs)
+  protected final def attempt(): Moved = readvHandle(handle, bufs)
 }
 
 /** Stream read into a buffer leased from `pool`, delivered via `into` as a `Received`. Leases a buffer for each attempt
@@ -166,7 +166,7 @@ abstract class AbstractPooledReadOp[H <: BaseReadableHandle & ReadinessHandle](
   protected final def attempt(): Moved =
     val buf = pool.take()
     val read =
-      try _readHandle(handle, buf)
+      try readHandle(handle, buf)
       catch
         case failure: Throwable =>
           pool.give(buf)
@@ -185,10 +185,10 @@ abstract class AbstractStreamWriteOp[H <: BaseWritableHandle & ReadinessHandle](
     extends AbstractReadinessOp[H](handle) {
 
   /** Non-blocking write from `buf`; returns bytes written or `Moved.Blocked`. */
-  def _writeHandle(handle: H, buf: ByteBuffer): Moved
+  protected def writeHandle(handle: H, buf: ByteBuffer): Moved
 
   /** Non-blocking gathering write from `bufs` in order; returns bytes written or `Moved.Blocked`. */
-  def _writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved
+  protected def writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved
 
   protected final def isRead: Boolean = false
 }
@@ -199,7 +199,7 @@ abstract class AbstractWriteOp[H <: BaseWritableHandle & ReadinessHandle](
 ) extends AbstractStreamWriteOp[H](handle) {
 
   /** Completes immediately with `0` bytes moved if `buf` has no remaining bytes. */
-  protected final def attempt(): Moved = if buf.hasRemaining() then _writeHandle(handle, buf) else Moved(0)
+  protected final def attempt(): Moved = if buf.hasRemaining() then writeHandle(handle, buf) else Moved(0)
 }
 
 /** Gathering stream write draining `bufs` in order. */
@@ -208,5 +208,5 @@ abstract class AbstractGatherWriteOp[H <: BaseWritableHandle & ReadinessHandle](
     bufs: Array[ByteBuffer]
 ) extends AbstractStreamWriteOp[H](handle) {
 
-  protected final def attempt(): Moved = if bufs.exists(_.hasRemaining()) then _writevHandle(handle, bufs) else Moved(0)
+  protected final def attempt(): Moved = if bufs.exists(_.hasRemaining()) then writevHandle(handle, bufs) else Moved(0)
 }

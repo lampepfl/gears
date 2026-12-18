@@ -133,9 +133,9 @@ private[eventpolling] final class EventPollingConnect(
     into: Slot[EventPollingConnection]
 ) extends AbstractConnectOp(into),
       EventPollingConnectOp:
-  def _startConnect(owner: HandleOwner): EventPollingConnection =
+  protected def startConnect(owner: HandleOwner): EventPollingConnection =
     EventPollingSockets.startConnect(address, options, owner)
-  def _finishConnect(socket: EventPollingConnection): Boolean = EventPollingSockets.finishConnect(socket)
+  protected def finishConnect(socket: EventPollingConnection): Boolean = EventPollingSockets.finishConnect(socket)
 
 private[eventpolling] final class EventPollingListen(
     address: SocketAddress,
@@ -143,12 +143,13 @@ private[eventpolling] final class EventPollingListen(
     into: Slot[EventPollingListener]
 ) extends AbstractOpenOp(into),
       EventPollingImmediateOp:
-  def _open(owner: HandleOwner): EventPollingListener = EventPollingSockets.listen(address, options, owner)
+  protected def open(owner: HandleOwner): EventPollingListener = EventPollingSockets.listen(address, options, owner)
 
 private[eventpolling] final class EventPollingAccept(listener: EventPollingListener, into: Slot[EventPollingConnection])
     extends AbstractAcceptOp(listener, into),
       EventPollingAcceptOp:
-  def _accept(listener: EventPollingListener): EventPollingConnection | Null = EventPollingSockets.accept(listener)
+  protected def accept(listener: EventPollingListener): EventPollingConnection | Null =
+    EventPollingSockets.accept(listener)
 
 private[eventpolling] final class EventPollingAcceptAll(
     listener: EventPollingListener,
@@ -156,12 +157,13 @@ private[eventpolling] final class EventPollingAcceptAll(
     max: Int
 ) extends AbstractAcceptAllOp(listener, into, max),
       EventPollingAcceptOp:
-  def _accept(listener: EventPollingListener): EventPollingConnection | Null = EventPollingSockets.accept(listener)
+  protected def accept(listener: EventPollingListener): EventPollingConnection | Null =
+    EventPollingSockets.accept(listener)
 
 private[eventpolling] final class EventPollingShutdownOutput(connection: EventPollingConnection)
     extends AbstractHandleCallOp(connection),
       EventPollingImmediateOp:
-  def _call(connection: EventPollingConnection): Unit = PosixSockets.shutdownOutput(connection.fd)
+  protected def call(connection: EventPollingConnection): Unit = PosixSockets.shutdownOutput(connection.fd)
 
 // ---- Datagram sockets
 
@@ -175,7 +177,8 @@ private[eventpolling] final class EventPollingOpenDatagram[D <: EventPollingData
 )(make: (Int, Boolean, UnixBinding | Null, HandleOwner) => D)
     extends AbstractOpenOp(into),
       EventPollingImmediateOp:
-  def _open(owner: HandleOwner): D = EventPollingSockets.openDatagram(local, remote, options, kind, owner)(make)
+  protected def open(owner: HandleOwner): D =
+    EventPollingSockets.openDatagram(local, remote, options, kind, owner)(make)
 
 private[eventpolling] final class EventPollingReceive[A <: AnyRef](
     socket: EventPollingDatagramSocket,
@@ -183,7 +186,7 @@ private[eventpolling] final class EventPollingReceive[A <: AnyRef](
     from: Slot[A] | Null
 ) extends AbstractReceiveOp(socket, buf, from),
       EventPollingDatagramOp:
-  def _receive(socket: EventPollingDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
+  protected def receive(socket: EventPollingDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
     PosixDatagrams.receive(socket.fd, buf, from)
 
 /** Sends a datagram packet to `to`, or to the connected peer when `to` is `null`. */
@@ -193,7 +196,7 @@ private[eventpolling] final class EventPollingSend(
     to: SocketAddress | Null
 ) extends AbstractSendOp(socket, bufs, connected = to == null),
       EventPollingDatagramOp:
-  def _send(socket: EventPollingDatagramSocket, bufs: Array[ByteBuffer]): Boolean =
+  protected def send(socket: EventPollingDatagramSocket, bufs: Array[ByteBuffer]): Boolean =
     PosixDatagrams.send(socket.fd, socket.ipv6, bufs, to)
 
 // ---- Blocking code
@@ -211,18 +214,20 @@ private[eventpolling] final class EventPollingBlockingValue[A <: AnyRef](body: (
 private[eventpolling] final class EventPollingOpenFile(path: String, write: Boolean, into: Slot[EventPollingFile])
     extends AbstractOpenFileOp(path, write, into),
       EventPollingOffThreadOp:
-  def _openFile(path: String, write: Boolean, owner: HandleOwner): EventPollingFile =
+  protected def openFile(path: String, write: Boolean, owner: HandleOwner): EventPollingFile =
     new EventPollingFile(Descriptors.openFile(path, write), owner)
 
 private[eventpolling] final class EventPollingFileRead(file: EventPollingFile, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileReadOp(file, bufs, start),
       EventPollingOffThreadOp:
-  def _readAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int = PosixFiles.readAt(file.fd, buf, offset)
+  protected def readAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int =
+    PosixFiles.readAt(file.fd, buf, offset)
 
 private[eventpolling] final class EventPollingFileWrite(file: EventPollingFile, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileWriteOp(file, bufs, start),
       EventPollingOffThreadOp:
-  def _writeAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int = PosixFiles.writeAt(file.fd, buf, offset)
+  protected def writeAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int =
+    PosixFiles.writeAt(file.fd, buf, offset)
 
 private[eventpolling] final class EventPollingFilePooledRead(
     file: EventPollingFile,
@@ -230,12 +235,13 @@ private[eventpolling] final class EventPollingFilePooledRead(
     into: Slot[Received]
 ) extends AbstractFilePooledReadOp(file, pool, into),
       EventPollingOffThreadOp:
-  def _readAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int = PosixFiles.readAt(file.fd, buf, offset)
+  protected def readAt(file: EventPollingFile, buf: ByteBuffer, offset: Long): Int =
+    PosixFiles.readAt(file.fd, buf, offset)
 
 private[eventpolling] final class EventPollingFileSync(file: EventPollingFile)
     extends AbstractFileSyncOp(file),
       EventPollingOffThreadOp:
-  def _sync(file: EventPollingFile): Unit = PosixFiles.sync(file.fd)
+  protected def sync(file: EventPollingFile): Unit = PosixFiles.sync(file.fd)
 
 // ---- Name resolution
 
@@ -243,7 +249,7 @@ private[eventpolling] final class EventPollingFileSync(file: EventPollingFile)
 private[eventpolling] final class EventPollingResolve(host: String, into: Slot[List[IpAddress]])
     extends AbstractResolveOp(host, into),
       EventPollingOffThreadOp:
-  def _lookup(host: String): List[IpAddress] = PosixResolver.lookup(host) match
+  protected def lookup(host: String): List[IpAddress] = PosixResolver.lookup(host) match
     case Right(addresses) => addresses
     case Left(error)      => throw new java.io.IOException(s"Failed to resolve $host: $error")
 
@@ -259,7 +265,7 @@ private[eventpolling] final class EventPollingOpenFifo[K <: EventPollingHandle](
 ) extends AbstractOpenOp(into),
       EventPollingImmediateOp:
   gears.async.io.shareable.Checks.checkPath(path)
-  def _open(owner: HandleOwner): K =
+  protected def open(owner: HandleOwner): K =
     val fd = Descriptors.openFifo(path, write)
     try make(fd, owner)
     catch

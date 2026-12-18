@@ -67,8 +67,8 @@ sealed trait NioCloseOp extends NioOp, BackendOp.Close[NioPoller]
   * `Moved.EndOfStream`).
   */
 trait NioReadOps[H <: NioReadable]:
-  final def _readHandle(handle: H, buf: ByteBuffer): Moved = NioReadOps.read(handle.reads.read(buf).toLong)
-  final def _readvHandle(handle: H, bufs: Array[ByteBuffer]): Moved = NioReadOps.read(handle.reads.read(bufs))
+  protected final def readHandle(handle: H, buf: ByteBuffer): Moved = NioReadOps.read(handle.reads.read(buf).toLong)
+  protected final def readvHandle(handle: H, bufs: Array[ByteBuffer]): Moved = NioReadOps.read(handle.reads.read(bufs))
 
 object NioReadOps:
   private[nio] def read(count: Long): Moved =
@@ -76,8 +76,10 @@ object NioReadOps:
 
 /** Mixin providing non-blocking stream write calls over JDK channels (`0` maps to `Moved.Blocked`). */
 trait NioWriteOps[H <: NioWritable]:
-  final def _writeHandle(handle: H, buf: ByteBuffer): Moved = NioWriteOps.written(handle.writes.write(buf).toLong)
-  final def _writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved = NioWriteOps.written(handle.writes.write(bufs))
+  protected final def writeHandle(handle: H, buf: ByteBuffer): Moved =
+    NioWriteOps.written(handle.writes.write(buf).toLong)
+  protected final def writevHandle(handle: H, bufs: Array[ByteBuffer]): Moved =
+    NioWriteOps.written(handle.writes.write(bufs))
 
 object NioWriteOps:
   private[nio] def written(count: Long): Moved = if count == 0 then Moved.Blocked else Moved.of(count)
@@ -112,7 +114,7 @@ private[nio] final class NioCloseHandle(handle: NioHandle) extends AbstractClose
 private[nio] final class NioMakePipe(readSlot: Slot[NioReadable], writeSlot: Slot[NioWritable])
     extends AbstractMakePipeOp(readSlot, writeSlot),
       NioImmediateOp:
-  def _pipe(owner: HandleOwner): (NioReadable, NioWritable) =
+  protected def pipe(owner: HandleOwner): (NioReadable, NioWritable) =
     val pipe = Pipe.open()
     try (new PipeRead(pipe.source(), owner), new PipeWrite(pipe.sink(), owner))
     catch
@@ -130,28 +132,28 @@ private[nio] final class NioMakeDeadline(initial: Long) extends AbstractMakeDead
 private[nio] final class NioConnect(address: SocketAddress, options: SocketOptions, into: Slot[NioConnection])
     extends AbstractConnectOp(into),
       NioConnectOp:
-  def _startConnect(owner: HandleOwner): NioConnection = NioSockets.startConnect(address, options, owner)
-  def _finishConnect(socket: NioConnection): Boolean = NioSockets.finishConnect(socket)
+  protected def startConnect(owner: HandleOwner): NioConnection = NioSockets.startConnect(address, options, owner)
+  protected def finishConnect(socket: NioConnection): Boolean = NioSockets.finishConnect(socket)
 
 private[nio] final class NioListen(address: SocketAddress, options: SocketOptions, into: Slot[NioListener])
     extends AbstractOpenOp(into),
       NioImmediateOp:
-  def _open(owner: HandleOwner): NioListener = NioSockets.listen(address, options, owner)
+  protected def open(owner: HandleOwner): NioListener = NioSockets.listen(address, options, owner)
 
 private[nio] final class NioAccept(listener: NioListener, into: Slot[NioConnection])
     extends AbstractAcceptOp(listener, into),
       NioReadinessOp:
-  def _accept(listener: NioListener): NioConnection | Null = NioSockets.accept(listener)
+  protected def accept(listener: NioListener): NioConnection | Null = NioSockets.accept(listener)
 
 private[nio] final class NioAcceptAll(listener: NioListener, into: Slot[Array[NioConnection]], max: Int)
     extends AbstractAcceptAllOp(listener, into, max),
       NioReadinessOp:
-  def _accept(listener: NioListener): NioConnection | Null = NioSockets.accept(listener)
+  protected def accept(listener: NioListener): NioConnection | Null = NioSockets.accept(listener)
 
 private[nio] final class NioShutdownOutput(connection: NioConnection)
     extends AbstractHandleCallOp(connection),
       NioImmediateOp:
-  def _call(connection: NioConnection): Unit = connection.socket.shutdownOutput(): Unit
+  protected def call(connection: NioConnection): Unit = connection.socket.shutdownOutput(): Unit
 
 // ---- Datagram sockets
 
@@ -165,19 +167,19 @@ private[nio] final class NioOpenDatagram[D <: NioDatagramSocket](
 )(make: (DatagramChannel, HandleOwner) => D)
     extends AbstractOpenOp(into),
       NioImmediateOp:
-  def _open(owner: HandleOwner): D = NioDatagrams.open(local, remote, options, kind, owner)(make)
+  protected def open(owner: HandleOwner): D = NioDatagrams.open(local, remote, options, kind, owner)(make)
 
 private[nio] final class NioReceive[A <: AnyRef](socket: NioDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null)
     extends AbstractReceiveOp(socket, buf, from),
       NioReadinessOp:
-  def _receive(socket: NioDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
+  protected def receive(socket: NioDatagramSocket, buf: ByteBuffer, from: Slot[A] | Null): Boolean =
     NioDatagrams.receive(socket.datagrams, buf, from)
 
 /** Sends a datagram packet to `to`, or to the connected peer when `to` is `null`. */
 private[nio] final class NioSend(socket: NioDatagramSocket, bufs: Array[ByteBuffer], to: IpSocketAddress | Null)
     extends AbstractSendOp(socket, bufs, connected = to == null),
       NioReadinessOp:
-  def _send(socket: NioDatagramSocket, bufs: Array[ByteBuffer]): Boolean =
+  protected def send(socket: NioDatagramSocket, bufs: Array[ByteBuffer]): Boolean =
     NioDatagrams.send(socket.datagrams, bufs, to)
 
 // ---- Blocking code
@@ -193,25 +195,25 @@ private[nio] final class NioBlockingValue[A <: AnyRef](body: () => A, into: Slot
 private[nio] final class NioOpenFile(path: String, write: Boolean, into: Slot[NioFile])
     extends AbstractOpenFileOp(path, write, into),
       NioOffThreadOp:
-  def _openFile(path: String, write: Boolean, owner: HandleOwner): NioFile = NioFiles.open(path, write, owner)
+  protected def openFile(path: String, write: Boolean, owner: HandleOwner): NioFile = NioFiles.open(path, write, owner)
 
 private[nio] final class NioFileRead(file: NioFile, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileReadOp(file, bufs, start),
       NioOffThreadOp:
-  def _readAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.readAt(file, buf, offset)
+  protected def readAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.readAt(file, buf, offset)
 
 private[nio] final class NioFileWrite(file: NioFile, bufs: Array[ByteBuffer], start: Long)
     extends AbstractFileWriteOp(file, bufs, start),
       NioOffThreadOp:
-  def _writeAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.writeAt(file, buf, offset)
+  protected def writeAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.writeAt(file, buf, offset)
 
 private[nio] final class NioFilePooledRead(file: NioFile, pool: LendingPool, into: Slot[Received])
     extends AbstractFilePooledReadOp(file, pool, into),
       NioOffThreadOp:
-  def _readAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.readAt(file, buf, offset)
+  protected def readAt(file: NioFile, buf: ByteBuffer, offset: Long): Int = NioFiles.readAt(file, buf, offset)
 
 private[nio] final class NioFileSync(file: NioFile) extends AbstractFileSyncOp(file), NioOffThreadOp:
-  def _sync(file: NioFile): Unit = NioFiles.sync(file)
+  protected def sync(file: NioFile): Unit = NioFiles.sync(file)
 
 // ---- Name resolution
 
@@ -221,5 +223,5 @@ private[nio] final class NioFileSync(file: NioFile) extends AbstractFileSyncOp(f
 private[nio] final class NioResolve(host: String, into: Slot[List[IpAddress]])
     extends AbstractResolveOp(host, into),
       NioOffThreadOp:
-  def _lookup(host: String): List[IpAddress] =
+  protected def lookup(host: String): List[IpAddress] =
     java.net.InetAddress.getAllByName(host).toList.map(NioAddresses.ip).distinct
