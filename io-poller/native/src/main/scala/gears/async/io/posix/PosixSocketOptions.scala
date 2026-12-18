@@ -9,7 +9,7 @@ import scala.scalanative.posix.sys.socket
   */
 object PosixSocketOptions {
 
-  def set(fd: Int, ipv6: Boolean, option: SocketOption[?], value: Any): Unit = option match {
+  def set[T](fd: Int, ipv6: Boolean, option: SocketOption[T], value: T): Unit = option match {
     case SocketOption.NoDelay =>
       val on = if value.asInstanceOf[Boolean] then 1 else 0
       PosixSockets.setIntOption(fd, PosixSockets.IPPROTO_TCP, PosixSockets.TCP_NODELAY, on, "TCP_NODELAY")
@@ -54,7 +54,7 @@ object PosixSocketOptions {
   }
 
   /** Reads the current OS value of `option` from `fd`. */
-  def get(fd: Int, ipv6: Boolean, option: SocketOption[?]): Any = option match {
+  def get[T](fd: Int, ipv6: Boolean, option: SocketOption[T]): T = option match {
     case SocketOption.NoDelay =>
       PosixSockets.intOption(fd, PosixSockets.IPPROTO_TCP, PosixSockets.TCP_NODELAY, "TCP_NODELAY") != 0
     case SocketOption.KeepAlive =>

@@ -20,6 +20,9 @@ sealed abstract class SocketOption[V](val name: String) {
 object SocketOption {
   import Kind.*
 
+  /** A pair of [[SocketOption]] and its corresponding value. */
+  case class Pair[V](opt: SocketOption[V], value: V)
+
   /** The kinds of socket an option applies to: IP ones, and Unix domain ones. */
   enum Kind(val description: String) {
     case Connection extends Kind("connection")
@@ -116,25 +119,25 @@ object SocketOption {
     * to it, `NoDelay` on for a connection unless they set it off, and for a listener not those it gives each connection
     * it accepts (`accepted`).
     */
-  private[io] def opening(options: SocketOptions, kind: Kind): List[(SocketOption[?], Any)] = {
+  private[io] def opening(options: SocketOptions, kind: Kind): List[SocketOption.Pair[?]] = {
     val set = options.options.toList.collect {
       case option if option.appliesTo(kind) && !(kind == Listener && forConnections(option)) =>
-        (option, options.get(option).nn)
+        Pair(option, options.get(option).nn)
     }
-    if kind == Connection && options.get(NoDelay) == null then (NoDelay, true) :: set else set
+    if kind == Connection && options.get(NoDelay) == null then Pair(NoDelay, true) :: set else set
   }
 
   /** What a connection a listener of kind `listener` opened with `options` accepts sets on itself: for an IP one
     * `NoDelay`, on unless they set it off, and keepalive, and for either the send buffer; its receive buffer it has
     * from the listener, which set it before listening, so that the connection's window scales for it.
     */
-  private[io] def accepted(options: SocketOptions, listener: Kind): List[(SocketOption[?], Any)] = {
+  private[io] def accepted(options: SocketOptions, listener: Kind): List[SocketOption.Pair[?]] = {
     def set(o: SocketOption[?]) = options.get(o) match {
       case null  => Nil
-      case value => List((o, value))
+      case value => List(SocketOption.Pair(o, value.nn))
     }
     if listener.unix then set(SendBuffer)
-    else (NoDelay, options.get(NoDelay) != false) :: (set(KeepAlive) ++ set(SendBuffer))
+    else SocketOption.Pair(NoDelay, options.get(NoDelay) != false) :: (set(KeepAlive) ++ set(SendBuffer))
   }
 
   /** The options a listener does not set on itself but gives each connection it accepts. */
