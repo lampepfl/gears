@@ -54,12 +54,13 @@ abstract class NioScheduler(
   override def schedule(delay: FiniteDuration, body: Runnable): Cancellable =
     super.schedule(delay, () => execute(body))
 
-  /** Yields the caller's virtual thread. Throws a cancellation if the caller has been cancelled, so a computation that
-    * yields as it goes can be cancelled.
+  /** Yields the caller's virtual thread. Throws a cancellation if the caller has been cancelled, before the yield or
+    * during it, so a computation that yields as it goes can be cancelled.
     */
   override def `yield`()(using async: Async): Unit = {
     if async.group.isCancelled then throw new GearsCancellationException()
     Thread.`yield`()
+    if async.group.isCancelled then throw new GearsCancellationException()
   }
 
   override def makeWorker(id: Int, owner: HandleOwner): NioWorker = new NioWorker(id, owner)
