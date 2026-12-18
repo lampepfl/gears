@@ -31,11 +31,17 @@ object PosixFileOps {
     val now = fileId(path)
     if now != null && now.nn.device == id.device && now.nn.inode == id.inode then safeUnlink(path)
   }
+
+  /** Unlinks `path`, ignoring `ENOENT` if it has already been removed.
+    *
+    * @throws java.io.IOException
+    *   if `unlink` fails with any error other than `ENOENT`
+    */
   def safeUnlink(path: CString): Unit = {
     val rmErr = unistd.unlink(path) // remove the socket file if it already exists
     if (rmErr < 0 && errno.errno != errno.ENOENT) {
       throw new IOException(
-        s"Failed to unlink existing socket at $path: ${cError()}"
+        s"Failed to unlink existing socket at ${fromCString(path)}: ${cError()}"
       )
     }
   }
