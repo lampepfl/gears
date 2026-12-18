@@ -70,12 +70,16 @@ trait ReadinessOp:
     */
   def claimAtReady(): Boolean
 
-  /** Called after `claimAtReady` on the reporting event source's thread to retry the operation's work. This method does
-    * not claim work on the handle itself—the caller prevents concurrent close (for `SingleWaiter` by holding the
-    * direction's lock, which close waits on; for `WaiterQueue` by claiming work on the handle directly). Returns the
-    * byte count moved if this settled the operation, `ReadinessOp.Blocked` if the handle was not actually ready
-    * (leaving the operation claimed and still registered until `releaseReady`), or `ReadinessOp.SettledOtherwise` if
-    * the operation was settled without performing work (e.g., cancelled or failed).
+  /** Retries the operation's work on the reporting event source's thread after `claimAtReady`.
+    *
+    * This method does not claim work on the handle itself—the caller prevents concurrent close (for `SingleWaiter` by
+    * holding the direction's lock, which close waits on; for `WaiterQueue` by claiming work on the handle directly).
+    *
+    * @return
+    *   - the byte count moved if this settled the operation,
+    *   - `Readiness.Blocked` if the handle was not actually ready (leaving the operation claimed and still registered
+    *     until `releaseReady`), or
+    *   - `Readiness.SettledOtherwise` if the operation was settled without performing work (e.g., cancelled or failed).
     */
   def readyWakeup(): Readiness
 
@@ -96,52 +100,31 @@ object ReadinessOp:
     */
   inline val Unknown = Long.MaxValue
 
-/** Per-direction (read or write) readiness state for a handle, tracking waiting operations and the event source
-  * monitoring it. Each instance is guarded by its own monitor, and a handle has one per direction so readers and
-  * writers never contend on each other.
+/** Per-direction (read or write) readiness state for a handle, tracking waiting [[ReadinessOp]]s and the
+  * [[EventSource]] monitoring it.
   *
-  * There are two implementations matching the two operation models (see `ByteStreams`):
-  *   - `SingleWaiter`: allows at most one waiting operation at a time and rejects a second (used for stream reads and
+  * Each instance is guarded by its own monitor, and a handle has one per direction so readers and writers never contend
+  * on each other.
+  *
+  * There are two implementations matching the two operation models (see [[gears.async.io.ByteStreams ByteStreams]]):
+  *   - [[SingleWaiter]]: allows at most one waiting operation at a time and rejects a second (used for stream reads and
   *     writes).
-  *   - `WaiterQueue`: queues concurrent waiting operations in FIFO order (used for listener accepts and datagram
+  *   - [[WaiterQueue]]: queues concurrent waiting operations in FIFO order (used for listener accepts and datagram
   *     receives/sends, where each operation processes a discrete item).
   *
-  * Each handle selects the mode per direction via `AbstractReadinessHandle.queuesWaiters`.
+  * Each handle selects the mode per direction via [[AbstractReadinessHandle.queuesWaiters]].
+  *
+  * @tparam S
+  *   the [[EventSource]] type compatible with `handle`.
+  * @param handle
+  *   the handle whose readiness is tracked.
+  * @param read
+  *   `true` for the read direction, `false` for the write direction.
   */
 sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
     protected val handle: AbstractReadinessHandle { type Source >: S },
     protected val read: Boolean
 ) {
-
-  /** The event source currently monitoring this handle: initialized to the first source an operation waits on and kept
-    * while operations continue waiting (see `AbstractReadinessHandle.idleReportsLimit`), so only this source is woken
-    * for the handle.
-    */
-  protected var listener: S | Null = null
-
-  /** Monotonic counter incremented on each readiness report from the listener. */
-  @volatile protected var reports = 0
-
-  /** The `reports` tick at which the handle was last known to be drained (not ready). The handle is still known to be
-    * drained only if `drainedTick == reports`; any other value (initially or after detaching the listener) means its
-    * readiness is unknown.
-    */
-  @volatile protected var drainedTick = -1
-
-  /** Consecutive readiness reports received with no waiting operation. */
-  private var idleReports = 0
-
-  /** Clears the drained state when no listener is attached, since no readiness reports will advance `reports`. */
-  protected final def forgetDrained(): Unit = drainedTick = reports - 1
-
-  /** Current readiness report count; read before attempting work and passed to `registerWaiter`. */
-  final def tick: Int = reports
-
-  /** Returns whether the handle is known to be drained (nothing to read or no room to write) as of a recently read
-    * `tick`. This holds when the previous attempt blocked or an operation consumed all reported bytes, and remains
-    * valid only while a listener is attached (any new readiness report advances `reports`).
-    */
-  final def drainedAt(tick: Int): Boolean = drainedTick == tick
 
   /** Returns whether an incoming operation (having just read `tick`) should wait immediately without attempting work
     * first: `true` if the handle is known to be drained (retrying would just block again) or if other operations are
@@ -180,8 +163,41 @@ sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
     */
   def report(source: EventSource, available: Long): Unit
 
+  /** Returns whether any operation is currently waiting on this handle. */
+  def isWaitedOn: Boolean
+
   /** Fails all currently waiting operations when the handle closes. */
   private[shareable] def failWaiters(): Unit
+
+  /** The event source currently monitoring this handle: initialized to the first source an operation waits on and kept
+    * while operations continue waiting (see `AbstractReadinessHandle.idleReportsLimit`), so only this source is woken
+    * for the handle.
+    */
+  protected var listener: S | Null = null
+
+  /** Monotonic counter incremented on each readiness report from the listener. */
+  @volatile protected var reports = 0
+
+  /** The `reports` tick at which the handle was last known to be drained (not ready). The handle is still known to be
+    * drained only if `drainedTick == reports`; any other value (initially or after detaching the listener) means its
+    * readiness is unknown.
+    */
+  @volatile protected var drainedTick = -1
+
+  /** Consecutive readiness reports received with no waiting operation. */
+  private var idleReports = 0
+
+  /** Clears the drained state when no listener is attached, since no readiness reports will advance `reports`. */
+  protected final def forgetDrained(): Unit = drainedTick = reports - 1
+
+  /** Current readiness report count; read before attempting work and passed to `registerWaiter`. */
+  final def tick: Int = reports
+
+  /** Returns whether the handle is known to be drained (nothing to read or no room to write) as of a recently read
+    * `tick`. This holds when the previous attempt blocked or an operation consumed all reported bytes, and remains
+    * valid only while a listener is attached (any new readiness report advances `reports`).
+    */
+  final def drainedAt(tick: Int): Boolean = drainedTick == tick
 
   /** Must be called under the lock: attaches `self` as the listener if none is set, returning `true` if the caller
     * should invoke `startListening`.
@@ -226,9 +242,6 @@ sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
 
   /** Returns the current listener, or `null` if none is attached. */
   final def currentListener: S | Null = synchronized(listener)
-
-  /** Returns whether any operation is currently waiting on this handle. */
-  def isWaitedOn: Boolean
 
   /** Notifies the current listener (if any) to forget this handle when closing. */
   private[shareable] final def forgetListener(): Unit =
@@ -349,8 +362,8 @@ private[shareable] final class WaiterQueue[S <: EventSource](
   def registerWaiter(op: ReadinessOp, sinceTick: Int, tried: Boolean, self: S): S | Null = {
     var start = false
     val listening: S | Null = synchronized {
-      // Behind others it is safe to wait whatever this op knows: the one at the head found the handle not ready at
-      // the latest report, or a report is serving the queue now, and will come to this op.
+      // If other waiters are already pending, enqueue unconditionally: either the head waiter found the handle not
+      // ready at the latest report, or an active `report` is draining the queue and will reach `op`.
       val known = pending != 0 || (reports == sinceTick && (tried || drainedTick == sinceTick))
       if !known then null
       else
@@ -361,8 +374,8 @@ private[shareable] final class WaiterQueue[S <: EventSource](
         listener
     }
     if start then
-      // Ops that came to wait behind this one while `self` was starting are waiting on a listener that is not one:
-      // they are taken out with it, and fail as it does, each for its own performer.
+      // Waiters enqueued behind `op` while `startListening` was running would be stranded if registration fails;
+      // drain them in the rollback block and fail each with the same error.
       var stranded = WaiterQueue.NoOps
       try
         startListening(self) {
@@ -389,9 +402,9 @@ private[shareable] final class WaiterQueue[S <: EventSource](
         held
       }
 
-  /** Must be called under the lock: dequeues and claims the first claimable waiter (keeping it counted in `pending`
-    * while served), dropping any already-settled waiters (e.g., timed out or cancelled). Returns `null` if the queue is
-    * empty or the handle is closing (whose close fails remaining waiters).
+  /** Must be called under lock: dequeues and claims the first claimable waiter (keeping it counted in `pending` while
+    * served), dropping any already-settled waiters (e.g., timed out or cancelled). Returns `null` if the queue is empty
+    * or the handle is closing (whose close fails remaining waiters).
     */
   private def takeClaimed(): ReadinessOp | Null =
     var taken: ReadinessOp | Null = null
