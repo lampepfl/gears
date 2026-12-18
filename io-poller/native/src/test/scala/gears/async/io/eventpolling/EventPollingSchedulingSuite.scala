@@ -361,7 +361,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
           Thread.currentThread()
         }
         assert(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "the spawned future never ran")
-        assert(spawned.await ne blocked)
+        val ranOn = spawned.await // May resume on another worker, outside the monitor held by munit's assert.
+        assert(ranOn ne blocked)
       }
     }
     assertEquals(reports.map(_.movedTasks), List(1))
