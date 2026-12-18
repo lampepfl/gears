@@ -23,13 +23,21 @@ object BackendOp {
 
   /** An operation that waits for its handle to become ready on the listening event source (see `ReadyWaiting`). */
   trait Readiness[S <: EventSource] extends BackendOp[S] {
+
+    /** Attempts this operation on its handle, parking until readiness is reported by `self` (or the handle's existing
+      * listener) if the handle is not immediately ready.
+      */
     def performWhenReady(self: S)(using Async): Unit
+
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performWhenReady(performer)
   }
 
   /** An operation that completes immediately without waiting (see `ImmediateOp`). */
   trait Immediate[S <: EventSource] extends BackendOp[S] {
+
+    /** Executes this operation synchronously, using `owner` to register new handles or validate existing ones. */
     def perform(owner: HandleOwner): Unit
+
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = perform(performer.handleOwner)
   }
 
@@ -38,9 +46,22 @@ object BackendOp {
     * worker.
     */
   trait OffThread[S <: EventSource] extends BackendOp[S] {
+
+    /** Submits the blocking work to a background thread pool and parks until completion, using `worker` to track any
+      * deadline and receive completion.
+      */
     def performOffThread(worker: Worker & S)(using Async): Unit
+
+    /** Runs the blocking work directly on the caller's thread (when the thread may safely block), falling back to
+      * [[performOffThread]] if the operation does not wait for work to return; `worker` schedules any deadline.
+      */
     def performOnCaller(worker: Worker & S)(using Async): Unit
+
+    /** Steps the current thread out of `worker` to run the blocking work in place and rejoins afterward, falling back
+      * to [[performOffThread]] if `worker` has other queued tasks or cannot hand off to a replacement thread.
+      */
     def performInPlace(worker: Worker & S)(using Async): Unit
+
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performer.performBlocking(this)
   }
 
@@ -48,7 +69,12 @@ object BackendOp {
     * `AbstractConnectOp`).
     */
   trait Connect[S <: EventSource] extends BackendOp[S] {
+
+    /** Initiates the connection, registers the new handle with `self.handleOwner`, and waits for write readiness on
+      * `self` until the connection completes (closing the handle on failure or cancellation).
+      */
     def performConnect(self: S)(using Async): Unit
+
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performConnect(performer)
   }
 
@@ -61,7 +87,12 @@ object BackendOp {
     * `AbstractCloseOp`).
     */
   trait Close[S <: EventSource] extends BackendOp[S] {
+
+    /** Requests closure of the handle and returns immediately if idle, or parks until in-flight work finishes (tracking
+      * any configured deadline on `self`).
+      */
     def performClose(self: S)(using Async): Unit
+
     final def performOn(performer: OpPerformer[S] & S)(using Async): Unit = performClose(performer)
   }
 }
