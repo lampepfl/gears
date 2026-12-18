@@ -2,7 +2,7 @@ package gears.async.io
 package posix
 
 import gears.async.io.shareable.Checks
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -261,7 +261,7 @@ object PosixSockets {
       val from = v6.at4.asInstanceOf[Ptr[Byte]]
       for i <- 0 until 16 do bytes(i) = from(i)
       val address = IpAddress.fromBytes(Protocol.IPv6, bytes, v6.sin6_scope_id.toInt)
-      IpSocketAddress(IpAddresses.unmapped(address), inet.ntohs(v6.sin6_port).toInt)
+      IpSocketAddress(address.toUnMappedV4, inet.ntohs(v6.sin6_port).toInt)
     } else throw new IOException(s"Unsupported address family $family")
   }
 
