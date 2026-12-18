@@ -149,11 +149,22 @@ sealed abstract class HandleReadiness[S <: EventSource] private[shareable] (
     */
   def waitsWithoutTrying(tick: Int): Boolean
 
-  /** Registers `op` as a waiter if the handle accepts it (otherwise throwing `IllegalArgumentException`). `tried`
-    * indicates whether `op` already attempted work after reading `sinceTick` and found the handle not ready. Returns
-    * the event source listening for the handle (attaching `self` and calling `startListening` if none was attached), or
-    * `null` (without registering `op`) if the handle may now be ready—either reported ready since `sinceTick` or never
-    * tried—signaling the caller to retry.
+  /** Registers `op` as a waiter on this handle if accepted.
+    *
+    * @param op
+    *   the operation to register as a waiter.
+    * @param sinceTick
+    *   the `tick` observed before the caller attempted work (or skipped attempting because `waitsWithoutTrying` was
+    *   `true`).
+    * @param tried
+    *   whether `op` already attempted work after reading `sinceTick` and found the handle not ready.
+    * @param self
+    *   the caller's event source, attached via `startListening` if no listener is attached yet.
+    * @return
+    *   the event source listening for the handle, or `null` (without registering `op`) if the handle may now be
+    *   ready—either reported ready since `sinceTick` or never tried—signaling the caller to retry.
+    * @throws java.lang.IllegalArgumentException
+    *   if the handle does not accept `op` as a waiter.
     */
   def registerWaiter(op: ReadinessOp, sinceTick: Int, tried: Boolean, self: S): S | Null
 

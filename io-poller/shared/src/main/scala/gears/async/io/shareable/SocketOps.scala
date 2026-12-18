@@ -130,7 +130,7 @@ abstract class AbstractAcceptAllOp[
 ) extends AbstractReadinessOp[L](listener) {
   if max <= 0 then throw new IllegalArgumentException(s"max must be positive, not $max")
 
-  /** Same contract as `AbstractAcceptOp.accept`. */
+  /** @see [[AbstractAcceptOp.accept]]. */
   protected def accept(listener: L): C | Null
 
   protected final def isRead: Boolean = true
