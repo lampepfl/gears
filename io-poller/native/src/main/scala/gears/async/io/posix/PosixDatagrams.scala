@@ -17,7 +17,7 @@ object PosixDatagrams {
   def receive[A <: AnyRef](fd: Int, buf: ByteBuffer, from: Slot[A] | Null): Boolean = {
     buf.clear()
     if from == null then
-      // Nobody wants the sender, as on a connected socket: no room is made for its address, and none is asked for.
+      // Sender address not requested (e.g., connected socket): skip allocating `sockaddr_storage` and pass null.
       val received = NativeBuffer.staged(buf, copyIn = false, copyOut = true) { b =>
         val n = PosixSockets.receiveDatagram(fd, NativeBuffer.atPosition(b), b.remaining(), null, null)
         if n > 0 then NativeBuffer.advance(b, n)
