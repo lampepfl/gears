@@ -191,7 +191,9 @@ private[nio] object NioSockets {
     val socket = SocketChannel.open(NioAddresses.family(address))
     try
       socket.configureBlocking(false)
-      SocketOption.opening(options, kind).foreach((option, value) => NioSocketOptions.set(socket, option, value))
+      SocketOption.opening(options, kind).foreach { case SocketOption.Pair(option, value) =>
+        NioSocketOptions.set(socket, option, value)
+      }
       socket.connect(NioAddresses.jdk(address)): Unit
       new NioConnection(socket, kind, owner)
     catch
@@ -218,8 +220,8 @@ private[nio] object NioSockets {
           UnixBinding.replaceSocket(Path.of(unix.path))
           Kind.UnixListener
       // A listener sets those it has itself; the rest it gives the connections it accepts.
-      for (option, value) <- SocketOption.opening(options, kind) do
-        if NioSocketOptions.on(server, option) then NioSocketOptions.set(server, option, value)
+      for p <- SocketOption.opening(options, kind) do
+        if NioSocketOptions.on(server, p.opt) then NioSocketOptions.set(server, p.opt, p.value)
       server.bind(NioAddresses.jdk(address), Backlog)
       address match
         case unix: UnixAddress => bound = new UnixBinding(Path.of(unix.path))
@@ -244,8 +246,8 @@ private[nio] object NioSockets {
         // A connection its client reset at once may refuse options: it is delivered all the same, and its first read
         // fails, as a reset connection's does, rather than failing the accept.
         try
-          for (option, value) <- SocketOption.accepted(listener.accepting, listener.kind) do
-            NioSocketOptions.set(socket, option, value)
+          for p <- SocketOption.accepted(listener.accepting, listener.kind) do
+            NioSocketOptions.set(socket, p.opt, p.value)
         catch case _: IOException => ()
         val kind = if listener.kind.unix then Kind.UnixConnection else Kind.Connection
         new NioConnection(socket, kind, listener.owner)
@@ -287,7 +289,9 @@ private[nio] object NioDatagrams {
     val datagrams = DatagramChannel.open(NioAddresses.family(either))
     try
       datagrams.configureBlocking(false)
-      SocketOption.opening(options, kind).foreach((option, value) => NioSocketOptions.set(datagrams, option, value))
+      SocketOption.opening(options, kind).foreach { case SocketOption.Pair(option, value) =>
+        NioSocketOptions.set(datagrams, option, value)
+      }
       if local != null then datagrams.bind(NioAddresses.jdk(local))
       if remote != null then datagrams.connect(NioAddresses.jdk(remote)) // assigns an ephemeral local port
       make(datagrams, owner)

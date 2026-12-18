@@ -178,10 +178,10 @@ private[node] abstract class AbstractOpenDatagramOp[H <: DatagramHandle](
     openedAs {
       val opening = socket.nn
       val kind = if remote == null then SocketOption.Kind.BoundDatagram else SocketOption.Kind.ConnectedDatagram
-      for (option, value) <- SocketOption.opening(options, kind) do
-        option match {
-          case SocketOption.ReceiveBuffer => NodeErr.guard(opening.setRecvBufferSize(value.asInstanceOf[Int])): Unit
-          case SocketOption.SendBuffer    => NodeErr.guard(opening.setSendBufferSize(value.asInstanceOf[Int])): Unit
+      for p <- SocketOption.opening(options, kind) do
+        p.opt match {
+          case SocketOption.ReceiveBuffer => NodeErr.guard(opening.setRecvBufferSize(p.value.asInstanceOf[Int])): Unit
+          case SocketOption.SendBuffer    => NodeErr.guard(opening.setSendBufferSize(p.value.asInstanceOf[Int])): Unit
           case _                          => ()
         }
       val handle =

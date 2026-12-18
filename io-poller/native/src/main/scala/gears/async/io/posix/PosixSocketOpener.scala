@@ -107,8 +107,8 @@ trait PosixSocketOpener {
       // A connection its client reset at once refuses options (EINVAL on macOS): it is delivered all the same, and
       // its first read fails, as a reset connection's does, rather than failing the accept.
       try
-        for (option, value) <- SocketOption.accepted(listener.accepting, listener.kind) do
-          PosixSocketOptions.set(fd, listener.ipv6, option, value)
+        for p <- SocketOption.accepted(listener.accepting, listener.kind) do
+          PosixSocketOptions.set(fd, listener.ipv6, p.opt, p.value)
       catch case _: IOException => ()
       val kind = if unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
       handleOf(fd)(makeConnection(fd, kind, listener.ipv6, listener.owner))
@@ -165,7 +165,7 @@ trait PosixSocketOpener {
 
   /** Applies opening `options` for `kind` to `fd` before binding (see `SocketOption.opening`). */
   protected final def applyOptions(fd: Int, ipv6: Boolean, options: SocketOptions, kind: SocketOption.Kind): Unit =
-    for (option, value) <- SocketOption.opening(options, kind) do PosixSocketOptions.set(fd, ipv6, option, value)
+    for p <- SocketOption.opening(options, kind) do PosixSocketOptions.set(fd, ipv6, p.opt, p.value)
 
   /** Opens a non-blocking socket for `address`/`transport`, runs `setup`, and closes the fd if `setup` throws. */
   protected final def socketFor(address: SocketAddress, transport: Transport)(setup: Int => Unit): Int = {

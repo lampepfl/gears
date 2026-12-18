@@ -204,7 +204,7 @@ final class ConnectOp(address: IpSocketAddress | UnixAddress, options: SocketOpt
     try {
       socket.configureBlocking(false)
       val kind = if unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
-      SocketOption.opening(options, kind).foreach((o, v) => Options.set(socket, o, v))
+      SocketOption.opening(options, kind).foreach { case SocketOption.Pair(o, v) => Options.set(socket, o, v) }
       if !socket.connect(target) then while !socket.finishConnect() do ctx.ready(this, null, socket, OP_CONNECT)
       into.set(ctx.adopt(new ConnectionHandle(socket, unix)))
     } catch {
@@ -237,7 +237,7 @@ final class ListenOp(address: IpSocketAddress | UnixAddress, options: SocketOpti
       // A listener sets those it has itself; the rest it gives the connections it accepts.
       SocketOption
         .opening(options, kind)
-        .foreach((o, v) => if Options.on(server, o) then Options.set(server, o, v))
+        .foreach { case SocketOption.Pair(o, v) => if Options.on(server, o) then Options.set(server, o, v) }
       address match {
         case ip: IpSocketAddress => server.bind(Addresses.jdk(ip), 1024)
         case unix: UnixAddress   => server.bind(Addresses.jdk(unix), 1024)
@@ -267,7 +267,9 @@ private[reference] object Listening {
     try {
       socket.configureBlocking(false)
       val kind = if listener.unix then SocketOption.Kind.UnixListener else SocketOption.Kind.Listener
-      SocketOption.accepted(listener.options, kind).foreach((o, v) => Options.set(socket, o, v))
+      SocketOption.accepted(listener.options, kind).foreach { case SocketOption.Pair(o, v) =>
+        Options.set(socket, o, v)
+      }
     } catch {
       case e: Throwable =>
         socket.close()
@@ -335,7 +337,7 @@ final class OpenDatagramOp(
     try {
       datagrams.configureBlocking(false)
       val kind = if remote == null then SocketOption.Kind.BoundDatagram else SocketOption.Kind.ConnectedDatagram
-      SocketOption.opening(options, kind).foreach((o, v) => Options.set(datagrams, o, v))
+      SocketOption.opening(options, kind).foreach { case SocketOption.Pair(o, v) => Options.set(datagrams, o, v) }
       if local != null then datagrams.bind(Addresses.jdk(local))
       if remote != null then {
         datagrams.connect(Addresses.jdk(remote))
