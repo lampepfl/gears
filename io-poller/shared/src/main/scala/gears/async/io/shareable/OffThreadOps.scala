@@ -349,7 +349,7 @@ abstract class AbstractResolveOp(host: String, into: Slot[List[IpAddress]])
   Checks.checkHost(host)
 
   /** Resolves `host` to a deduplicated list of addresses, or throws `IOException` on failure. May block. */
-  def _lookup(host: String): List[IpAddress]
+  protected def lookup(host: String): List[IpAddress]
 
   private var found: List[IpAddress] = Nil
 
@@ -365,7 +365,7 @@ abstract class AbstractResolveOp(host: String, into: Slot[List[IpAddress]])
     kept != null
 
   protected final def work(): Unit =
-    val looked = Checks.resolved(host, _lookup(host))
+    val looked = Checks.resolved(host, lookup(host))
     ResolveCache.put(host, looked)
     found = looked
 

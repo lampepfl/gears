@@ -18,7 +18,7 @@ abstract class AbstractReceiveOp[H <: ReadinessHandle, A <: AnyRef](
     * and writes its sender address into `from` if non-null. Returns `true` if a packet was received, or `false` if none
     * was ready. Must not block.
     */
-  def _receive(socket: H, buf: ByteBuffer, from: Slot[A] | Null): Boolean
+  protected def receive(socket: H, buf: ByteBuffer, from: Slot[A] | Null): Boolean
 
   protected final def isRead: Boolean = true
 
@@ -27,7 +27,7 @@ abstract class AbstractReceiveOp[H <: ReadinessHandle, A <: AnyRef](
     if buf.capacity() == 0 then throw Checks.noCapacity(buf)
     if from != null then Checks.checkEmpty(from)
 
-  protected final def attempt(): Moved = if _receive(socket, buf, from) then Moved(1) else Moved.Blocked
+  protected final def attempt(): Moved = if receive(socket, buf, from) then Moved(1) else Moved.Blocked
 }
 
 /** Sends the remaining bytes of `bufs` in order as a single datagram packet, waiting if the socket has no buffer space.
@@ -44,7 +44,7 @@ abstract class AbstractSendOp[H <: ReadinessHandle](
   /** Attempts to send the remaining bytes of `bufs` as one packet, consuming them. Returns `true` if sent, or `false`
     * if the socket had no buffer space. Must not block.
     */
-  def _send(socket: H, bufs: Array[ByteBuffer]): Boolean
+  protected def send(socket: H, bufs: Array[ByteBuffer]): Boolean
 
   protected final def isRead: Boolean = false
 
@@ -52,5 +52,5 @@ abstract class AbstractSendOp[H <: ReadinessHandle](
     super.onEntry()
     if connected && !Checks.anyRemaining(bufs) then throw Checks.emptyPacket(bufs(0))
 
-  protected final def attempt(): Moved = if _send(socket, bufs) then Moved(1) else Moved.Blocked
+  protected final def attempt(): Moved = if send(socket, bufs) then Moved(1) else Moved.Blocked
 }

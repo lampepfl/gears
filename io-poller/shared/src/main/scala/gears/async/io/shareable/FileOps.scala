@@ -44,7 +44,7 @@ abstract class AbstractFileReadOp[F <: FilePosition](file: F, bufs: Array[ByteBu
 
   /** Reads from `file` at `offset` into `buf` (advancing its position). Returns bytes read, or `0` at EOF. May block.
     */
-  def _readAt(file: F, buf: ByteBuffer, offset: Long): Int
+  protected def readAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var offset = start
   private var filling: ByteBuffer | Null = null
@@ -59,7 +59,7 @@ abstract class AbstractFileReadOp[F <: FilePosition](file: F, bufs: Array[ByteBu
     val buf = bufs.find(_.hasRemaining()).get
     filling = buf
     // Through a view of its own: the caller's buffer is as it was until `commit`.
-    read = _readAt(file, buf.duplicate(), if start < 0 then file.streamPosition else offset)
+    read = readAt(file, buf.duplicate(), if start < 0 then file.streamPosition else offset)
 
   protected final def commit(): Unit =
     val buf = filling.nn
@@ -75,7 +75,7 @@ abstract class AbstractFileWriteOp[F <: FilePosition](file: F, bufs: Array[ByteB
   Checks.checkBuffers(bufs)
 
   /** Writes from `buf` (advancing its position) to `file` at `offset`. Returns bytes written. May block. */
-  def _writeAt(file: F, buf: ByteBuffer, offset: Long): Int
+  protected def writeAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var offset = start
   private var draining: ByteBuffer | Null = null
@@ -85,7 +85,7 @@ abstract class AbstractFileWriteOp[F <: FilePosition](file: F, bufs: Array[ByteB
     draining = bufs.find(_.hasRemaining()).orNull
     written = 0
     val buf = draining
-    if buf != null then written = _writeAt(file, buf.duplicate(), if start < 0 then file.streamPosition else offset)
+    if buf != null then written = writeAt(file, buf.duplicate(), if start < 0 then file.streamPosition else offset)
 
   protected final def commit(): Unit =
     val buf = draining
@@ -98,8 +98,8 @@ abstract class AbstractFileWriteOp[F <: FilePosition](file: F, bufs: Array[ByteB
 abstract class AbstractFilePooledReadOp[F <: FilePosition](file: F, pool: LendingPool, into: Slot[Received])
     extends AbstractFileOp[F](file) {
 
-  /** Same contract as `AbstractFileReadOp._readAt`. */
-  def _readAt(file: F, buf: ByteBuffer, offset: Long): Int
+  /** Same contract as `AbstractFileReadOp.readAt`. */
+  protected def readAt(file: F, buf: ByteBuffer, offset: Long): Int
 
   private var filled: ByteBuffer | Null = null
   private var read = 0
@@ -110,7 +110,7 @@ abstract class AbstractFilePooledReadOp[F <: FilePosition](file: F, pool: Lendin
 
   protected final def call(): Unit =
     val buf = pool.take()
-    try read = _readAt(file, buf, file.streamPosition)
+    try read = readAt(file, buf, file.streamPosition)
     catch
       case failure: Throwable =>
         pool.give(buf)
@@ -134,9 +134,9 @@ abstract class AbstractFilePooledReadOp[F <: FilePosition](file: F, pool: Lendin
 abstract class AbstractFileSyncOp[F <: BaseHandle](file: F) extends AbstractFileOp[F](file) {
 
   /** Flushes `file`'s written bytes to the underlying storage device. May block. */
-  def _sync(file: F): Unit
+  protected def sync(file: F): Unit
 
-  protected final def call(): Unit = _sync(file)
+  protected final def call(): Unit = sync(file)
   protected final def commit(): Unit = ()
 }
 
@@ -151,7 +151,7 @@ abstract class AbstractOpenFileOp[F <: BaseHandle](path: String, write: Boolean,
   /** Opens the regular file at `path` (writable if `write`) and constructs a handle owned by `owner`, or throws on
     * failure. May block. The caller opens the returned handle via `handle.open()`.
     */
-  def _openFile(path: String, write: Boolean, owner: HandleOwner): F
+  protected def openFile(path: String, write: Boolean, owner: HandleOwner): F
 
   private var opened: F | Null = null
 
@@ -162,7 +162,7 @@ abstract class AbstractOpenFileOp[F <: BaseHandle](path: String, write: Boolean,
   protected final def interruptible: Boolean = false
   protected final def waits: Boolean = true
   protected final def work(): Unit =
-    val made = _openFile(path, write, owner)
+    val made = openFile(path, write, owner)
     made.open()
     opened = made
   protected final def commit(): Unit = into.set(opened.nn)

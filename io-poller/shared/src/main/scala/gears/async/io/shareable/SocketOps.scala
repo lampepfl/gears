@@ -1,7 +1,7 @@
 package gears.async.io
 package shareable
 
-/** Single-use immediate operation that opens a handle (such as a listener, datagram socket, or FIFO) via `_open` and
+/** Single-use immediate operation that opens a handle (such as a listener, datagram socket, or FIFO) via `open` and
   * stores it in `into`.
   */
 abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateOp {
@@ -9,7 +9,7 @@ abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateO
   /** Creates a handle owned by `owner`, or throws on failure (must not leak descriptors if it throws). The caller
     * invokes `BaseHandle.open` on the returned handle once fully constructed.
     */
-  def _open(owner: HandleOwner): K
+  protected def open(owner: HandleOwner): K
 
   /** Validates that `into` is empty before opening the handle so it cannot leak. */
   override def onEntry(): Unit =
@@ -17,7 +17,7 @@ abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateO
     Checks.checkEmpty(into)
 
   final def perform(owner: HandleOwner): Unit =
-    val made = _open(owner)
+    val made = open(owner)
     made.open()
     into.set(made)
 }
@@ -26,12 +26,14 @@ abstract class AbstractOpenOp[K <: BaseHandle](into: Slot[K]) extends ImmediateO
   * while holding a work claim so closed handles reject it and close waits for it.
   */
 abstract class AbstractHandleCallOp[H <: BaseHandle](handle: H) extends ImmediateOp {
-  def _call(handle: H): Unit
+
+  /** Executes the non-blocking call on `handle` while a work claim is held. */
+  protected def call(handle: H): Unit
 
   final def perform(owner: HandleOwner): Unit =
     owner.check(handle)
     handle.claimWork()
-    try _call(handle)
+    try call(handle)
     finally handle.releaseWork()
 }
 
@@ -49,12 +51,12 @@ abstract class AbstractConnectOp[H <: ReadinessHandle](into: Slot[H])
   /** Creates a socket owned by `owner` and initiates a non-blocking connect, or throws on failure. The caller invokes
     * `open()` on the returned handle.
     */
-  def _startConnect(owner: HandleOwner): Connecting
+  protected def startConnect(owner: HandleOwner): Connecting
 
   /** Returns `true` if `socket`'s connection completed, `false` if still in progress, or throws on failure. Must not
     * block.
     */
-  def _finishConnect(socket: H): Boolean
+  protected def finishConnect(socket: H): Boolean
 
   private var socket: H | Null = null
 
@@ -71,14 +73,14 @@ abstract class AbstractConnectOp[H <: ReadinessHandle](into: Slot[H])
 
   protected final def attempt(): Moved =
     val connecting = socket.nn
-    if !_finishConnect(connecting) then Moved.Blocked
+    if !finishConnect(connecting) then Moved.Blocked
     else
       into.set(connecting)
       published = true
       Moved(0)
 
   final def performConnect(self: Source)(using gears.async.Async): Unit =
-    val opened = _startConnect(self.handleOwner)
+    val opened = startConnect(self.handleOwner)
     opened.open()
     socket = opened
     try performWhenReadyOn(opened)(self)
@@ -100,7 +102,7 @@ abstract class AbstractAcceptOp[L <: ReadinessHandle, C <: BaseHandle](
   /** Non-blocking accept of one pending connection on `listener` (owned by the listener's run), or `null` if none is
     * pending. The caller invokes `open()` on the returned handle.
     */
-  def _accept(listener: L): C | Null
+  protected def accept(listener: L): C | Null
 
   protected final def isRead: Boolean = true
 
@@ -109,7 +111,7 @@ abstract class AbstractAcceptOp[L <: ReadinessHandle, C <: BaseHandle](
     Checks.checkEmpty(into)
 
   protected final def attempt(): Moved =
-    val accepted = _accept(listener)
+    val accepted = accept(listener)
     if accepted == null then Moved.Blocked
     else
       accepted.nn.open()
@@ -128,8 +130,8 @@ abstract class AbstractAcceptAllOp[
 ) extends AbstractReadinessOp[L](listener) {
   if max <= 0 then throw new IllegalArgumentException(s"max must be positive, not $max")
 
-  /** Same contract as `AbstractAcceptOp._accept`. */
-  def _accept(listener: L): C | Null
+  /** Same contract as `AbstractAcceptOp.accept`. */
+  protected def accept(listener: L): C | Null
 
   protected final def isRead: Boolean = true
 
@@ -138,7 +140,7 @@ abstract class AbstractAcceptAllOp[
     Checks.checkEmpty(into)
 
   protected final def attempt(): Moved =
-    val first = _accept(listener)
+    val first = accept(listener)
     if first == null then Moved.Blocked
     else
       first.nn.open()
@@ -147,7 +149,7 @@ abstract class AbstractAcceptAllOp[
       var more = true
       while more && accepted.size < max do
         val next =
-          try _accept(listener)
+          try accept(listener)
           catch case _: java.io.IOException => null
         if next == null then more = false
         else

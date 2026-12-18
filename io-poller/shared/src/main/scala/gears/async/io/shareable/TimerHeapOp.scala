@@ -373,6 +373,9 @@ abstract class RepeatableAbstractTimerHeapOp extends AbstractTimerHeapOp with Re
   }
 }
 
+/** Mixin for operations with no timer work of their own: implements `AbstractTimerHeapOp.wakeup` by failing with
+  * `TimeoutException`, since the timer heap only wakes them on timeout.
+  */
 trait TimeoutOnWake extends TimerHeapOp {
   final def wakeup(resumedAt: Long): Outcome = Failure(new TimeoutException("Operation timed out"))
 }

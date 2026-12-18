@@ -2,6 +2,9 @@ package gears.async.io.shareable
 
 import gears.async.io.Slot
 
+/** Single-use operation that runs synchronously in `perform` without waiting or parking (such as opening a handle,
+  * creating a pipe, or issuing a non-blocking control call). Backends pair subclasses with `BackendOp.Immediate`.
+  */
 abstract class ImmediateOp extends SingleUseAbstractTimerHeapOp, TimeoutOnWake {
 
   /** Executes the operation immediately. `owner` is the performing pool's `HandleOwner`, which owns any handle opened
@@ -46,7 +49,7 @@ abstract class AbstractCloseOp(val handle: BaseHandle)
     if claimAtCloseFire() then completeFromCloseFire(WorkpoolScheduler.SuccessUnit)
 }
 
-/** Single-use operation that opens a pipe via `_pipe` and stores its read and write ends in `readSlot` and `writeSlot`.
+/** Single-use operation that opens a pipe via `pipe` and stores its read and write ends in `readSlot` and `writeSlot`.
   */
 abstract class AbstractMakePipeOp[R <: BaseHandle, W <: BaseHandle](readSlot: Slot[R], writeSlot: Slot[W])
     extends ImmediateOp {
@@ -54,7 +57,7 @@ abstract class AbstractMakePipeOp[R <: BaseHandle, W <: BaseHandle](readSlot: Sl
   /** Creates a pipe owned by `owner` and returns `(readEnd, writeEnd)`. Must not leak descriptors if it throws. The
     * caller invokes `open()` on both returned handles.
     */
-  def _pipe(owner: HandleOwner): (R, W)
+  protected def pipe(owner: HandleOwner): (R, W)
 
   /** Validates that both slots are empty before opening the pipe so neither end can leak. */
   override def onEntry(): Unit =
@@ -62,7 +65,7 @@ abstract class AbstractMakePipeOp[R <: BaseHandle, W <: BaseHandle](readSlot: Sl
     if !readSlot.isEmpty || !writeSlot.isEmpty then throw new IllegalArgumentException("A pipe needs two empty slots")
 
   final def perform(owner: HandleOwner): Unit =
-    val (read, write) = _pipe(owner)
+    val (read, write) = pipe(owner)
     read.open()
     write.open()
     readSlot.set(read)
