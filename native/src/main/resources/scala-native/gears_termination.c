@@ -66,8 +66,13 @@ int gears_termination_wait(void) {
   struct kevent event;
   for (;;) {
     int n = kevent(gears_termination_queue, NULL, 0, &event, 1, NULL);
-    if (n == 1) return (int)event.ident;
-    if (n < 0 && errno != EINTR) return -1;
+    if (n == 1) {
+      // The queue is told of a signal whoever handles it. If the application has since given it a handler of its own,
+      // or ignores it, the signal is the application's.
+      struct sigaction current;
+      if (sigaction((int)event.ident, NULL, &current) == 0 && current.sa_handler == gears_termination_handler)
+        return (int)event.ident;
+    } else if (n < 0 && errno != EINTR) return -1;
   }
 }
 
