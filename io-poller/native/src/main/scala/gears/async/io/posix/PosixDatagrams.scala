@@ -1,7 +1,7 @@
 package gears.async.io
 package posix
 
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 
 import java.nio.ByteBuffer
 import scala.scalanative.posix.sys.socket
@@ -54,7 +54,7 @@ object PosixDatagrams {
     case null                => sendTo(fd, bufs, null, 0.toUInt)
     case UnixAddress(path)   => PosixSockets.withUnixSocketAddr(path)(sendTo(fd, bufs, _, _))
     case ip: IpSocketAddress =>
-      val target = if ipv6 then IpAddresses.mapped(ip) else ip
+      val target = if ipv6 then ip.toMappedV6 else ip
       PosixSockets.withIpSocketAddr(target)(sendTo(fd, bufs, _, _))
   }
 

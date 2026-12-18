@@ -22,7 +22,7 @@ import gears.async.io.StreamSockets
 import gears.async.io.UnixAddress
 import gears.async.io.UnixStreams
 import gears.async.io.shareable.Checks
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 import gears.async.io.shareable.LendingPool
 
 import java.nio.ByteBuffer
@@ -181,7 +181,7 @@ sealed trait NioIpDatagrams extends IpDatagrams { self: NioInterface & NioHandle
   ): NioOp = {
     val kind = SocketOption.Kind.ConnectedDatagram
     Checks.checkOptions(options, supports, kind)
-    val (from, to) = IpAddresses.pair(local, remote)
+    val (from, to) = local.pairedWith(remote)
     NioOpenDatagram(from, to, options, kind, into)(new NioConnectedDatagram(_, _))
   }
 

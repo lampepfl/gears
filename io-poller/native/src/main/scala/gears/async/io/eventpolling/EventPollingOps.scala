@@ -26,7 +26,7 @@ import gears.async.io.UnixStreams
 import gears.async.io.posix.PosixSocketOptions
 import gears.async.io.shareable.Checks
 import gears.async.io.shareable.HandleOwner
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 import gears.async.io.shareable.LendingPool
 
 import java.nio.ByteBuffer
@@ -214,7 +214,7 @@ sealed trait EventPollingIpDatagrams extends IpDatagrams {
   ): EventPollingOp = {
     val kind = SocketOption.Kind.ConnectedDatagram
     Checks.checkOptions(options, supports, kind)
-    val (from, to) = IpAddresses.pair(local, remote)
+    val (from, to) = local.pairedWith(remote)
     EventPollingOpenDatagram(from, to, options, kind, into)((fd, ipv6, _, owner) =>
       new EventPollingConnectedDatagram(fd, ipv6, owner)
     )
