@@ -101,8 +101,8 @@ private[io] object FifoWatcher {
           val readable = mutable.ArrayBuffer.empty[() => Unit]
           var i = 1
           while i < count do {
-            // With bytes to read it is the kqueue's to report, as it does: told from here as well, its worker would be
-            // woken and turn twice for each. Only the end, which no kqueue reports, is told.
+            // Notify waiters only on EOF (`Ended`), which kqueue does not report. When bytes are available, kqueue
+            // already reports readability, so drop the watch without notifying to avoid waking the worker twice.
             if ready(i) == FifoSelect.Ended then watches.remove(fds(i)).foreach(readable ++= _.values)
             else if ready(i) != 0 then watches.remove(fds(i)): Unit
             i += 1
