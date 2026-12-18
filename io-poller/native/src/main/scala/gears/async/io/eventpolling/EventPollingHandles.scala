@@ -18,23 +18,35 @@ import gears.async.io.shareable.HandleOwner
 
 import scala.scalanative.meta.LinktimeInfo
 
+/** Base trait for Scala Native I/O handles backed by a POSIX file descriptor ([[PosixKernelHandle]]).
+  *
+  * Serves as the `Handle` type for [[EventPollingHandles]], covering both readiness-polled handles
+  * ([[EventPollingWaitable]]) and off-poller regular files ([[EventPollingFile]]).
+  */
 sealed trait EventPollingHandle extends PosixKernelHandle, BaseHandle
 
 /** Native handle monitored by a worker's `EventPoller` (every handle type except regular files). */
 sealed trait EventPollingWaitable extends EventPollingHandle, AbstractReadinessHandle:
   type Source = EventPoller
 
+/** [[EventPollingHandle]] supporting byte-stream reads (pipe/FIFO read ends, stream connections, and regular files). */
 sealed trait EventPollingReadable extends EventPollingHandle, BaseReadableHandle
+
+/** [[EventPollingHandle]] supporting byte-stream writes (pipe/FIFO write ends, stream connections, and regular files).
+  */
 sealed trait EventPollingWritable extends EventPollingHandle, BaseWritableHandle
 
 /** Pollable stream handle (a pipe end, FIFO end, or socket connection, not a regular file). */
 private[eventpolling] type EventPollingWaitingReadable = EventPollingReadable & EventPollingWaitable
 private[eventpolling] type EventPollingWaitingWritable = EventPollingWritable & EventPollingWaitable
 
+/** Read end of an anonymous POSIX pipe, monitored for readability via [[EventPoller]]. */
 final class PipeRead(fd: Int, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
       EventPollingReadable,
       EventPollingWaitable
+
+/** Write end of an anonymous POSIX pipe, monitored for writability via [[EventPoller]]. */
 final class PipeWrite(fd: Int, owner: HandleOwner)
     extends PosixKernelHandle(fd, owner),
       EventPollingWritable,
@@ -92,15 +104,19 @@ sealed abstract class EventPollingDatagramSocket(
   override protected def queuesWaiters(read: Boolean): Boolean = true
   override protected def beforeDescriptorCloses(): Unit = if bound != null then bound.remove()
 
+/** Bound (unconnected) IPv4/IPv6 UDP datagram socket handle. */
 final class EventPollingBoundDatagram(fd: Int, ipv6: Boolean, owner: HandleOwner)
     extends EventPollingDatagramSocket(fd, SocketOption.Kind.BoundDatagram, ipv6, null, owner)
 
+/** Connected IPv4/IPv6 UDP datagram socket handle associated with a fixed remote peer. */
 final class EventPollingConnectedDatagram(fd: Int, ipv6: Boolean, owner: HandleOwner)
     extends EventPollingDatagramSocket(fd, SocketOption.Kind.ConnectedDatagram, ipv6, null, owner)
 
+/** Bound (unconnected) Unix domain datagram socket handle; unlinks `bound` on close if non-null. */
 final class EventPollingUnixBoundDatagram(fd: Int, bound: UnixBinding | Null, owner: HandleOwner)
     extends EventPollingDatagramSocket(fd, SocketOption.Kind.UnixBoundDatagram, false, bound, owner)
 
+/** Connected Unix domain datagram socket handle; unlinks `bound` on close if non-null. */
 final class EventPollingUnixConnectedDatagram(fd: Int, bound: UnixBinding | Null, owner: HandleOwner)
     extends EventPollingDatagramSocket(fd, SocketOption.Kind.UnixConnectedDatagram, false, bound, owner)
 
@@ -148,7 +164,7 @@ final class FifoRead(fd: Int, owner: HandleOwner)
       if readiness(true).isWaitedOn then
         val open =
           try
-            claimWork() // a close waits, so that the descriptor is not watched once it is released
+            claimWork() // Block close until `watch` finishes so `fd` is not watched after `forget`/close.
             true
           catch case _: java.io.IOException => false
         if open then
@@ -160,7 +176,7 @@ final class FifoRead(fd: Int, owner: HandleOwner)
     val listening = readiness(true).currentListener
     if listening != null then listening.reportLater(this, read = true)
 
-  // Before the descriptor is released, so that its number is not watched once it is another's.
+  // Unregister from `FifoWatcher` before `fd` is closed so a future reused descriptor is not watched spuriously.
   override protected def beforeDescriptorCloses(): Unit = if LinktimeInfo.isMac then FifoWatcher.forget(fd)
 
 object FifoRead:
