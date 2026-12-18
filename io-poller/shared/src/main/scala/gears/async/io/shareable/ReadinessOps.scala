@@ -86,8 +86,8 @@ trait ReadyWaiting extends AbstractTimerHeapOp, TimeoutOnWake, ReadinessOp {
             val listener = listening.nn
             waiting = true
             try
-              // On the listener's heap, not the performer's: a claim the listener gives back can't then have kept
-              // the time limit from firing meanwhile, as one thread does both.
+              // Register on the listener's heap (not the performer's) so one thread handles both readiness and
+              // timeouts; otherwise a timeout could fire and be lost while the listener holds and releases a claim.
               if hasDeadline then holdTimerOn(listener)
             catch
               case failure: Throwable =>
@@ -105,6 +105,9 @@ abstract class AbstractReadinessOp[H <: ReadinessHandle](protected val waitsOn: 
       ReadyWaiting {
   type Source = waitsOn.Source
 
+  /** Performs this operation on `waitsOn` via `performWhenReadyOn`, attempting it immediately or waiting for readiness
+    * on `self` (or `waitsOn`'s existing listener). Satisfies `BackendOp.Readiness.performWhenReady`.
+    */
   final def performWhenReady(self: Source)(using Async): Unit = performWhenReadyOn(waitsOn)(self)
 }
 
@@ -121,6 +124,7 @@ abstract class AbstractStreamReadOp[H <: BaseReadableHandle & ReadinessHandle](h
   protected final def isRead: Boolean = true
 }
 
+/** Stream read into a single writable `buf` (which must have remaining space on entry). */
 abstract class AbstractReadOp[H <: BaseReadableHandle & ReadinessHandle](handle: H, buf: ByteBuffer)
     extends AbstractStreamReadOp[H](handle) {
   if buf.isReadOnly() then throw new IllegalArgumentException("A read needs a buffer it can write to")
@@ -193,6 +197,7 @@ abstract class AbstractStreamWriteOp[H <: BaseWritableHandle & ReadinessHandle](
   protected final def isRead: Boolean = false
 }
 
+/** Stream write draining a single `buf`. */
 abstract class AbstractWriteOp[H <: BaseWritableHandle & ReadinessHandle](
     handle: H,
     buf: ByteBuffer
