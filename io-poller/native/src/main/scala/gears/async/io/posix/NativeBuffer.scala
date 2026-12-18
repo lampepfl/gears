@@ -1,4 +1,5 @@
-package gears.async.io.posix
+package gears.async.io
+package posix
 
 import java.nio.ByteBuffer
 import scala.scalanative.memory.PointerBuffer
@@ -10,19 +11,12 @@ import scala.scalanative.unsigned.*
   * heap-backed on Scala Native, `PointerBuffer.wrap` is used to obtain kernel-addressable buffers tied to a `Zone`'s
   * lifetime.
   */
-object NativeBuffer {
+private[io] object NativeBuffer {
 
+  /** Allocates a zero-initialized, pointer-backed `ByteBuffer` of `capacity` bytes in `zone`. */
   def allocate(capacity: Int)(using Zone): ByteBuffer = {
     require(capacity > 0, "Buffer capacity must be positive")
     PointerBuffer.wrap(alloc[Byte](capacity), capacity)
-  }
-
-  /** A buffer holding `bytes`, flipped and ready to drain. Empty input still gets one byte of storage. */
-  def of(bytes: Array[Byte])(using Zone): ByteBuffer = {
-    val buf = allocate(math.max(bytes.length, 1))
-    buf.put(bytes)
-    buf.flip()
-    buf
   }
 
   /** Runs `body` with a kernel-addressable `ByteBuffer` representing `buf`: passes `buf` directly if it is already
@@ -43,27 +37,47 @@ object NativeBuffer {
       } finally zone.close()
     }
 
-  /** Like `staged` for an array of buffers: pointer-backed buffers are passed directly and heap/read-only buffers are
-    * staged through temporary native buffers.
+  /** Like `staged` for an array of buffers: pointer-backed buffers and already-empty buffers (`!hasRemaining()`) are
+    * passed directly, while non-empty heap/read-only buffers are staged through temporary native buffers.
     */
   inline def staged[A](bufs: Array[ByteBuffer], inline copyIn: Boolean, inline copyOut: Boolean)(
       inline body: Array[ByteBuffer] => A
   ): A =
-    if bufs.forall(_.hasPointer()) then body(bufs)
+    if allAddressable(bufs) then body(bufs)
     else {
       val stands = bufs.clone()
       val zone = Zone.open() // the stand-ins' memory, all of it freed as the op is done
       try {
-        for i <- bufs.indices if !bufs(i).hasPointer() do
-          stands(i) = standIn(bufs(i), stagingMemory(bufs(i).remaining())(using zone), copyIn)
+        var i = 0
+        while i < bufs.length do {
+          val b = bufs(i)
+          if b.hasRemaining() && !b.hasPointer() then
+            stands(i) = standIn(b, stagingMemory(b.remaining())(using zone), copyIn)
+          i += 1
+        }
         val result = body(stands)
-        for i <- bufs.indices if stands(i) ne bufs(i) do settle(bufs(i), stands(i), copyOut)
+        i = 0
+        while i < bufs.length do {
+          if stands(i) ne bufs(i) then settle(bufs(i), stands(i), copyOut)
+          i += 1
+        }
         result
       } finally zone.close()
     }
 
-  /** Allocates `max(size, 1)` bytes in `zone` for a staging buffer. */
-  def stagingMemory(size: Int)(using zone: Zone): Ptr[Byte] = alloc[Byte](math.max(size, 1))
+  /** Returns `true` if every non-empty buffer in `bufs` is already pointer-backed. */
+  def allAddressable(bufs: Array[ByteBuffer]): Boolean = {
+    var i = 0
+    while i < bufs.length do {
+      val b = bufs(i)
+      if b.hasRemaining() && !b.hasPointer() then return false
+      i += 1
+    }
+    true
+  }
+
+  /** Allocates `max(size, 1)` uninitialized bytes in `zone` for a temporary staging buffer. */
+  def stagingMemory(size: Int)(using zone: Zone): Ptr[Byte] = zone.alloc(math.max(size, 1).toCSize)
 
   /** Wraps `memory` as a staging buffer sized to `buf.remaining()`, copying `buf`'s remaining bytes in if `copyIn`. */
   def standIn(buf: ByteBuffer, memory: Ptr[Byte], copyIn: Boolean): ByteBuffer = {
@@ -77,21 +91,18 @@ object NativeBuffer {
     stand
   }
 
-  /** Syncs progress from staging buffer `stand` back to `buf`: copies written bytes back if `copyOut`, and advances
-    * `buf`'s position by the amount moved.
+  /** Syncs progress from staging buffer `stand` back to `buf`: if `stand` advanced, copies written bytes back when
+    * `copyOut` is `true` and advances `buf`'s position by the amount moved.
     */
   def settle(buf: ByteBuffer, stand: ByteBuffer, copyOut: Boolean): Unit = {
     val moved = stand.position()
-    if copyOut then {
-      val got = stand.duplicate()
-      got.flip()
-      buf.put(got)
-    } else buf.position(buf.position() + moved)
+    if moved > 0 then
+      if copyOut then {
+        val got = stand.duplicate()
+        got.flip()
+        buf.put(got)
+      } else buf.position(buf.position() + moved)
   }
-
-  /** The address of the buffer's first byte. */
-  def pointer(buf: ByteBuffer): Ptr[Byte] =
-    buf.pointer()
 
   /** The address of the buffer's current position. */
   def atPosition(buf: ByteBuffer): Ptr[Byte] = buf.pointer() + buf.position()
