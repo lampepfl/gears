@@ -93,6 +93,50 @@ lazy val jsWasmSettings = Seq(
   }
 )
 
+// Turns each `src/main/js/<package>/<Name>.mjs` into a constant `<Name>Module.Address` in that package: the file as a
+// `data:` URL, for `@JSImport`. A library cannot ship a file beside what its user links, so the address carries the
+// source. In such a file, a comment is a `//` line of its own, and no string spans lines.
+lazy val jsGlueModules = Seq(
+  Compile / sourceGenerators += Def.task {
+    val from = (Compile / sourceDirectory).value / "js"
+    val to = (Compile / sourceManaged).value / "glue"
+    val root = (ThisBuild / baseDirectory).value
+    // Escapes what a URL or a Scala string would read as its own.
+    def escaped(text: String): String =
+      text
+        .getBytes("UTF-8")
+        .map { byte =>
+          val c = (byte & 0xff).toChar
+          if (c < ' ' || c > '~' || "?#%\"\\".indexOf(c) >= 0) f"%%${byte & 0xff}%02X" else c.toString
+        }
+        .mkString
+    // Drops comment lines and indentation.
+    def source(file: File): String =
+      IO.readLines(file).map(_.trim).filterNot(line => line.isEmpty || line.startsWith("//")).mkString("\n")
+    (from ** "*.mjs").pair(Path.relativeTo(from)).sortBy(_._2).map { case (file, path) =>
+      val parts = path.split("[/\\\\]").toList
+      val pack = parts.init
+      val name = parts.last.stripSuffix(".mjs")
+      val address =
+        ("data:text/javascript," + escaped(source(file))).grouped(100).map(p => s"\"$p\"").mkString(" +\n      ")
+      val out = pack.foldLeft(to)(_ / _) / s"${name}Module.scala"
+      val where = IO.relativize(root, file).getOrElse(file.getPath).replace('\\', '/')
+      IO.write(
+        out,
+        s"""package ${pack.mkString(".")}
+           |
+           |/** Generated from `$where`. */
+           |private[${pack.last}] object ${name}Module {
+           |  final val Address =
+           |    $address
+           |}
+           |""".stripMargin
+      )
+      out
+    }
+  }.taskValue
+)
+
 // gears' I/O interface lives in the core project, in `gears.async.io` (shared, so every platform has it), with what a
 // backend shares in `gears.async.io.internal` and the runner, `Io.run`, per platform. Backends live in projects of
 // their own, each in a subpackage of `gears.async.io`, which is what lets them reach what the interface keeps
@@ -165,6 +209,7 @@ lazy val ioPoller =
       testFrameworks += MUnitFramework
     )
     .jsSettings(jsWasmSettings)
+    .jsSettings(jsGlueModules)
     .jsSettings(
       // One event loop runs every suite: run together, their timers would be measured against each other's work.
       Test / parallelExecution := false
