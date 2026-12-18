@@ -13,6 +13,14 @@
 //
 // A signal that the process ignores stays ignored. A handler, and not ignoring, is what keeps the others from ending
 // the process: what is ignored stays so in the processes this one starts.
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) ||                       \
+    defined(__DragonFly__)
+#define GEARS_TERMINATION_KQUEUE 1
+#elif defined(__unix__)
+// Compiled as strict C, a C library declares what is POSIX's only where it is asked for.
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #if defined(__unix__) || defined(__APPLE__)
 #include <errno.h>
 #include <fcntl.h>
@@ -35,8 +43,7 @@ static int gears_termination_handle(int sig, void (*handler)(int)) {
   return sigaction(sig, &action, NULL) == 0;
 }
 
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) ||                       \
-    defined(__DragonFly__)
+#if defined(GEARS_TERMINATION_KQUEUE)
 #include <sys/event.h>
 
 static int gears_termination_queue = -1;
