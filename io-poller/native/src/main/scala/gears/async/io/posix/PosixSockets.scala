@@ -28,6 +28,16 @@ import Sockets.Transport
 import PosixErr.cError
 
 object PosixSockets {
+
+  /** Opens a new POSIX socket for `flavor` and `transport` with `SIGPIPE` suppression enabled via [[setNoSigPipe]].
+    *
+    * The returned descriptor is blocking by default; callers that need non-blocking I/O must configure it separately.
+    *
+    * @return
+    *   the newly opened socket file descriptor
+    * @throws java.io.IOException
+    *   if `socket(2)` fails or `SIGPIPE` suppression cannot be configured (closing the descriptor on failure)
+    */
   def open(flavor: Flavor, transport: Transport): Int = {
     val posixFlavor = flavor match {
       case Flavor.Unix => socket.AF_UNIX
@@ -117,24 +127,45 @@ object PosixSockets {
       throw new IOException(s"Failed to set SO_REUSEADDR: ${cError()}")
   }
 
-  /** `IPPROTO_TCP` and TCP socket option constants missing from posixlib (keepalive option numbers differ by OS). */
+  /** `IPPROTO_TCP` and TCP socket option constants missing from posixlib.
+    *
+    * Values follow IANA/`<netinet/in.h>` (`IPPROTO_TCP`), POSIX `<netinet/tcp.h>` (`TCP_NODELAY`), and OS headers for
+    * keepalive options: Linux `tcp(7)` (`<linux/tcp.h>`), macOS `tcp(4)` (`<netinet/tcp.h>`, where idle time is named
+    * `TCP_KEEPALIVE`), and FreeBSD `tcp(4)` (`<netinet/tcp.h>`).
+    */
   inline val IPPROTO_TCP = 6
   inline val TCP_NODELAY = 1
-  def TCP_KEEPIDLE: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x10 else 4 // TCP_KEEPALIVE on macOS
-  def TCP_KEEPINTVL: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x101 else 5
-  def TCP_KEEPCNT: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x102 else 6
+  val TCP_KEEPIDLE: Int =
+    if LinktimeInfo.isMac then 0x10 // TCP_KEEPALIVE on macOS
+    else if LinktimeInfo.isFreeBSD then 0x100
+    else 4
+  val TCP_KEEPINTVL: Int =
+    if LinktimeInfo.isMac then 0x101
+    else if LinktimeInfo.isFreeBSD then 0x200
+    else 5
+  val TCP_KEEPCNT: Int =
+    if LinktimeInfo.isMac then 0x102
+    else if LinktimeInfo.isFreeBSD then 0x400
+    else 6
 
-  /** IPv4/IPv6 don't-fragment option constants (`IP_DONTFRAG` on macOS/FreeBSD; `IP_MTU_DISCOVER` with
-    * `IP_PMTUDISC_DO`/`IP_PMTUDISC_DONT` on Linux; `IPV6_DONTFRAG` on both).
+  /** IPv4/IPv6 don't-fragment option constants missing from posixlib.
+    *
+    * Values follow IANA/`<netinet/in.h>` (`IPPROTO_IP`, `IPPROTO_IPV6`), macOS/FreeBSD `ip(4)` (`<netinet/in.h>`
+    * `IP_DONTFRAG`), Linux `ip(7)` (`<linux/in.h>` `IP_MTU_DISCOVER`, `IP_PMTUDISC_*`), and RFC 3542 §11.2 / Linux
+    * `ipv6(7)` / macOS & FreeBSD `ip6(4)` (`<linux/in6.h>`, `<netinet6/in6.h>` `IPV6_DONTFRAG`).
     */
   inline val IPPROTO_IP = 0
   inline val IPPROTO_IPV6 = 41
-  def IP_DONTFRAG: Int = 28
+  val IP_DONTFRAG: Int = if LinktimeInfo.isFreeBSD then 67 else 28
   inline val IP_MTU_DISCOVER = 10
   inline val IP_PMTUDISC_DONT = 0
   inline val IP_PMTUDISC_DO = 2
   inline val IPV6_DONTFRAG = 62
-  def SO_REUSEPORT: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x200 else 15
+
+  /** `SOL_SOCKET`-level `SO_REUSEPORT` option missing from posixlib: macOS/FreeBSD `setsockopt(2)` (`<sys/socket.h>`)
+    * and Linux `socket(7)` (`<asm-generic/socket.h>`).
+    */
+  val SO_REUSEPORT: Int = if LinktimeInfo.isMac || LinktimeInfo.isFreeBSD then 0x200 else 15
 
   /** Sets an integer socket option, throwing an `IOException` mentioning `what` on failure. */
   def setIntOption(fd: Int, level: Int, name: Int, value: Int, what: String): Unit = {
@@ -164,6 +195,7 @@ object PosixSockets {
       throw new IOException(s"Failed to clear IPV6_V6ONLY: ${cError()}")
   }
 
+  /** Marks bound socket `fd` as passive to accept incoming connections with the requested `backlog` via `listen(2)`. */
   def listen(fd: Int, backlog: Int): Unit = {
     if (socket.listen(fd, backlog) < 0) {
       throw new IOException(
@@ -172,6 +204,7 @@ object PosixSockets {
     }
   }
 
+  /** Initiates a non-blocking Unix domain connection on `fd` to `sock`. */
   def connectUnixAddr(fd: Int, sock: String): Unit = {
     Sockets.checkUnixPathLength(sock)
     Zone.acquire { implicit z =>
@@ -427,6 +460,7 @@ object PosixSockets {
     }
   }
 
+  /** Capacity in bytes of `sockaddr_un.sun_path` on this platform, including the terminating NUL byte. */
   def maxPathLength: Int = {
     // Scala Native reserves 108 bytes, but Darwin's sun_path holds only 104.
     if (scala.scalanative.meta.LinktimeInfo.isMac) 104
