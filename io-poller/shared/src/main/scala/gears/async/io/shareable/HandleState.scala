@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** Packs a handle's lifecycle state and in-flight work count into a single 64-bit word so both can be updated
   * atomically: the state occupies the top byte and the claimed work count occupies the lower 56 bits.
   */
-object HandleState:
+object HandleState {
   inline val UnenteredState = 0
   inline val OpenState = 1
   inline val ClosingState = 2
@@ -28,7 +28,10 @@ object HandleState:
   private inline def claimedOf(word: Long): Long = word & MaxClaimed
   private inline def wordOf(state: Int, claimed: Long): Long = (state.toLong << StateShift) | claimed
 
-  abstract class Holder:
+  /** Base class holding a handle's packed state and claimed-work word (initially `UnenteredState` with `0` claims),
+    * providing atomic state transitions and work-claim coordination against closing.
+    */
+  abstract class Holder {
     private val word = AtomicLong(wordOf(UnenteredState, 0L))
 
     final def getState: State = stateOf(word.get()).asInstanceOf[State]
@@ -93,3 +96,5 @@ object HandleState:
           idle = claimedOf(current) == 0
           done = true
       (found.asInstanceOf[State], idle)
+  }
+}
