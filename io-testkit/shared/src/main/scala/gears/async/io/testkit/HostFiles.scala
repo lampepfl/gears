@@ -38,6 +38,9 @@ object HostFiles {
   /** Deletes the file at `path` if it exists. */
   def deleteIfExists(path: String): Unit = PlatformFiles.deleteIfExists(path)
 
+  /** Runs `command` as a host process with no input and its output discarded, and returns its exit code. */
+  def run(command: List[String]): Int = PlatformFiles.run(command)
+
   /** Creates a FIFO at `path` using the host's `mkfifo` command and returns its exit code. */
   def mkfifo(path: HostPath): Int = PlatformFiles.mkfifo(path.toString)
 

@@ -35,6 +35,9 @@ trait Backend {
 
   /** Runs `program` over this backend, giving it an `Io` over it, and returns what it returns, rethrowing its failure:
     * what `Io.run` does, each backend its own way, since where its ops are performed is its own.
+    *
+    * The program must run as a `Future`: only there is an `await` cancelled with its group, which is how `Io.run`
+    * cancels a program when the process is told to end. `TerminationContract` checks it.
     */
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T
 }

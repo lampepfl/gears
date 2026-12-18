@@ -3,6 +3,7 @@ package testkit
 
 import gears.async.Async
 import gears.async.AsyncOperations.sleep
+import gears.async.CompletionGroup
 import gears.async.Future
 import gears.async.withTimeout
 
@@ -10,6 +11,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
+import scala.util.Success
 
 /** Timers, deadlines and program execution on every backend. No optional capability or handle fixture is required. */
 trait OpsContract extends ContractSuite {
@@ -351,5 +353,25 @@ trait OpsContract extends ContractSuite {
     running { io ?=>
       io.perform(kept.asInstanceOf[io.Op])
     }
+  }
+
+  // What `Backend.run` requires, and `Io.run` relies on to cancel a program when its process is told to end. A plain
+  // await is cancelled with its group only inside a future; elsewhere this one goes on until the promise is completed.
+  test("a program runs as a future: its own await is cancelled when its group is") {
+    val cancelled = running { io ?=>
+      val never = Future.Promise[Unit]()
+      val group = CompletionGroup()
+      Future {
+        io.sleep(20)
+        group.cancel()
+        io.sleep(500)
+        never.complete(Success(())) // only reached by a program whose await was not cancelled
+      }
+      try {
+        Async.withNewCompletionGroup(group)(never.asFuture.await)
+        false
+      } catch case _: CancellationException => true
+    }
+    assert(cancelled, "the program's await went on after its group was cancelled")
   }
 }

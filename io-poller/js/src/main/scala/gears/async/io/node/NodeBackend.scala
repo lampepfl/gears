@@ -2,6 +2,7 @@ package gears.async.io
 package node
 
 import gears.async.Async
+import gears.async.Future
 import gears.async.js.UnsafeJsAsyncFromSync
 
 import scala.scalajs.js
@@ -26,7 +27,8 @@ object NodeBackend extends Backend {
     val run = new NodeRun
     // By the time this returns the program's futures have been cancelled and have ended, so nothing of its own is
     // under way on what it left open.
-    try Async.fromSync(using UnsafeJsAsyncFromSync)(program(using run))
+    // As a future, so that the program's awaits can be cancelled (see `Backend.run`).
+    try Async.fromSync(using UnsafeJsAsyncFromSync)(Future(program(using run)).awaitResult).get
     finally run.end()
   }
 
