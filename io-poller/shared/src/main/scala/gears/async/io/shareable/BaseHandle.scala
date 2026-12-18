@@ -5,6 +5,12 @@ import gears.async.io.ClosedChannelException
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
+/** Base lifecycle contract for an I/O handle owned by a [[HandleOwner]].
+  *
+  * Manages opening, thread-safe work claiming ([[claimWork]] / [[releaseWork]]), and coordinated closing
+  * ([[requestClose]] / [[onClosed]]) backed by [[HandleState.Holder]], ensuring underlying resources are not released
+  * while operations are in flight. Handles whose operations wait for readiness further extend [[ReadinessHandle]].
+  */
 trait BaseHandle extends HandleState.Holder:
 
   /** The `HandleOwner` of the run that opened this handle; only operations in that run may use it. */
@@ -41,7 +47,14 @@ trait ReadinessHandle extends BaseHandle:
     */
   def readiness(read: Boolean): HandleReadiness[Source]
 
+/** Marker trait for a [[BaseHandle]] supporting stream reads (used to type-constrain shared read operations such as
+  * [[AbstractStreamReadOp]]).
+  */
 trait BaseReadableHandle extends BaseHandle
+
+/** Marker trait for a [[BaseHandle]] supporting stream writes (used to type-constrain shared write operations such as
+  * [[AbstractStreamWriteOp]]).
+  */
 trait BaseWritableHandle extends BaseHandle
 
 /** Callback notified by whichever thread finishes closing a handle. */
@@ -51,6 +64,15 @@ trait CloseListener:
 object AbstractBaseHandle:
   private[shareable] case object Closed
 
+/** Base implementation of [[BaseHandle]] providing the atomic lifecycle, work-claim, and close-notification protocol.
+  *
+  * Subclasses implement [[cleanup]] to release underlying resources once no work is in flight (invoked either
+  * immediately by [[requestClose]] or by the final [[releaseWork]]); asynchronous cleanups return `false` and call
+  * [[completeClose]] once finished. Readiness-based handles mix in [[AbstractReadinessHandle]].
+  *
+  * @param owner
+  *   the [[HandleOwner]] of the run that opened this handle.
+  */
 abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
   import HandleState.{ClosedState, ClosingState, OpenState, UnenteredState}
 
@@ -79,6 +101,10 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
     */
   private val closeListener = AtomicReference[CloseListener | AbstractBaseHandle.Closed.type | Null](null)
 
+  /** Finalizes closure by unregistering this handle from `owner` and notifying the registered [[CloseListener]] (or
+    * recording completion for a later [[onClosed]] call). Called automatically when [[cleanup]] returns `true`, or by
+    * subclasses after an asynchronous [[cleanup]] finishes and transitions the state to [[HandleState.ClosedState]].
+    */
   protected def completeClose(): Unit =
     owner.closed(this)
     closeListener.getAndSet(AbstractBaseHandle.Closed) match
