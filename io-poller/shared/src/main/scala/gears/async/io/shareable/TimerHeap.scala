@@ -86,8 +86,8 @@ object TimerHeap {
   }
 }
 
-/** Intrusive binary min-heap of timers supporting `O(log n)` arbitrary removal and in-place re-keying without
-  * per-timer allocations. Uses a custom implementation rather than `PriorityQueue` (which lacks `O(log n)` removal and
+/** Intrusive binary min-heap of timers supporting `O(log n)` arbitrary removal and in-place re-keying without per-timer
+  * allocations. Uses a custom implementation rather than `PriorityQueue` (which lacks `O(log n)` removal and
   * decrease-key) so each `TimerOp` tracks its own `heapIndex` and cached `heapKey` (ordered by `heapKey` rather than
   * reading `deadlineNow` live, since deadlines may change concurrently).
   *
