@@ -1,11 +1,18 @@
 package gears.async.io.posix
 
-import _root_.gears.async.io.shareable.AbstractBaseHandle
-import _root_.gears.async.io.shareable.BaseReadableHandle
-import _root_.gears.async.io.shareable.BaseWritableHandle
-import _root_.gears.async.io.shareable.HandleOwner
-import _root_.gears.async.io.shareable.HandleState
+import gears.async.io.shareable.{AbstractBaseHandle, HandleOwner, HandleState}
 
+/** Base handle backed by a POSIX file descriptor.
+  *
+  * Synchronously closes [[fd]] during [[cleanup]] once all claimed work finishes, running [[beforeDescriptorCloses]]
+  * first so subclasses can clean up associated resources (such as unlinking bound Unix socket files or unregistering
+  * watchers) before the descriptor number can be reused.
+  *
+  * @param fd
+  *   the underlying POSIX file descriptor owned by this handle
+  * @param owner
+  *   the [[HandleOwner]] of the run that opened this handle
+  */
 abstract class PosixKernelHandle(val fd: Int, owner: HandleOwner) extends AbstractBaseHandle(owner):
 
   /** Hook run during close while `fd` is still open to clean up external resources (e.g., unlinking a bound socket
@@ -13,6 +20,9 @@ abstract class PosixKernelHandle(val fd: Int, owner: HandleOwner) extends Abstra
     */
   protected def beforeDescriptorCloses(): Unit = ()
 
+  /** Runs [[beforeDescriptorCloses]], closes [[fd]] via `Descriptors.closeHandle`, and transitions the handle state
+    * from [[HandleState.ClosingState]] to [[HandleState.ClosedState]]. Always returns `true` (synchronous close).
+    */
   final def cleanup()(using ClosePermit): Boolean =
     try beforeDescriptorCloses()
     finally Descriptors.closeHandle(fd)
