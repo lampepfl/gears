@@ -13,7 +13,7 @@ object PosixResolver {
     * message. Blocks.
     */
   def lookup(host: String): Either[String, List[IpAddress]] = Zone.acquire { implicit z =>
-    // A bracketed IPv6 literal, as the JDK takes one (`[fe80::1%en0]`): what is inside, which must be numeric.
+    // Strip brackets from IPv6 literals (e.g., `[fe80::1%en0]`, matching JDK) and resolve only as numeric IPv6.
     val bracketed = host.length > 2 && host.head == '[' && host.last == ']'
     val name = if bracketed then host.substring(1, host.length - 1) else host
     val hints = alloc[netdb.addrinfo]()
