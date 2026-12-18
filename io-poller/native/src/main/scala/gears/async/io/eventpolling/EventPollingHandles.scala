@@ -15,6 +15,7 @@ import gears.async.io.shareable.BaseReadableHandle
 import gears.async.io.shareable.BaseWritableHandle
 import gears.async.io.shareable.FilePosition
 import gears.async.io.shareable.HandleOwner
+import gears.async.io.shareable.HandleState
 
 import scala.scalanative.meta.LinktimeInfo
 
@@ -161,15 +162,10 @@ final class FifoRead(fd: Int, owner: HandleOwner)
   private def look(): Unit =
     if LinktimeInfo.isMac then
       lookPending.set(false)
-      if readiness(true).isWaitedOn then
-        val open =
-          try
-            claimWork() // Block close until `watch` finishes so `fd` is not watched after `forget`/close.
-            true
-          catch case _: java.io.IOException => false
-        if open then
-          try FifoWatcher.watch(fd, this, () => tell())
-          finally releaseWork()
+      // Block close until `watch` finishes so `fd` is not watched after `forget`/close.
+      if readiness(true).isWaitedOn && claimIfOpen() == HandleState.OpenState then
+        try FifoWatcher.watch(fd, this, () => tell())
+        finally releaseWork()
 
   /** Called from `FifoWatcher`'s thread to report read readiness to the handle's current listener. */
   private def tell(): Unit =

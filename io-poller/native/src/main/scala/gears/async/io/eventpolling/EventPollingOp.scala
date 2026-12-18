@@ -1,49 +1,48 @@
 package gears.async.io.eventpolling
 
 import gears.async.Async
-import gears.async.io.Deadline
-import gears.async.io.IpAddress
-import gears.async.io.Received
-import gears.async.io.Slot
-import gears.async.io.SocketOption
-import gears.async.io.SocketOptions
-import gears.async.io.posix.Descriptors
-import gears.async.io.posix.PosixDatagrams
-import gears.async.io.posix.PosixFiles
-import gears.async.io.posix.PosixReadOps
-import gears.async.io.posix.PosixResolver
-import gears.async.io.posix.PosixSockets
-import gears.async.io.posix.PosixWriteOps
-import gears.async.io.posix.SocketAddress
-import gears.async.io.posix.UnixBinding
-import gears.async.io.shareable.AbstractAcceptAllOp
-import gears.async.io.shareable.AbstractAcceptOp
-import gears.async.io.shareable.AbstractBlockingOp
-import gears.async.io.shareable.AbstractBlockingValueOp
-import gears.async.io.shareable.AbstractCloseOp
-import gears.async.io.shareable.AbstractConnectOp
-import gears.async.io.shareable.AbstractFilePooledReadOp
-import gears.async.io.shareable.AbstractFileReadOp
-import gears.async.io.shareable.AbstractFileSyncOp
-import gears.async.io.shareable.AbstractFileWriteOp
-import gears.async.io.shareable.AbstractGatherWriteOp
-import gears.async.io.shareable.AbstractHandleCallOp
-import gears.async.io.shareable.AbstractMakeDeadlineOp
-import gears.async.io.shareable.AbstractMakePipeOp
-import gears.async.io.shareable.AbstractMakeTimerOp
-import gears.async.io.shareable.AbstractOpenFileOp
-import gears.async.io.shareable.AbstractOpenOp
-import gears.async.io.shareable.AbstractPooledReadOp
-import gears.async.io.shareable.AbstractReadOp
-import gears.async.io.shareable.AbstractReceiveOp
-import gears.async.io.shareable.AbstractResolveOp
-import gears.async.io.shareable.AbstractScatterReadOp
-import gears.async.io.shareable.AbstractSendOp
-import gears.async.io.shareable.AbstractWriteOp
-import gears.async.io.shareable.BackendOp
-import gears.async.io.shareable.HandleOwner
-import gears.async.io.shareable.LendingPool
-import gears.async.io.shareable.Worker
+import gears.async.io.posix.{
+  Descriptors,
+  PosixDatagrams,
+  PosixFiles,
+  PosixReadOps,
+  PosixResolver,
+  PosixSockets,
+  PosixWriteOps,
+  SocketAddress,
+  UnixBinding
+}
+import gears.async.io.shareable.{
+  AbstractAcceptAllOp,
+  AbstractAcceptOp,
+  AbstractBlockingOp,
+  AbstractBlockingValueOp,
+  AbstractCloseOp,
+  AbstractConnectOp,
+  AbstractFilePooledReadOp,
+  AbstractFileReadOp,
+  AbstractFileSyncOp,
+  AbstractFileWriteOp,
+  AbstractGatherWriteOp,
+  AbstractHandleCallOp,
+  AbstractMakeDeadlineOp,
+  AbstractMakePipeOp,
+  AbstractMakeTimerOp,
+  AbstractOpenFileOp,
+  AbstractOpenOp,
+  AbstractPooledReadOp,
+  AbstractReadOp,
+  AbstractReceiveOp,
+  AbstractResolveOp,
+  AbstractScatterReadOp,
+  AbstractSendOp,
+  AbstractWriteOp,
+  BackendOp,
+  HandleOwner,
+  LendingPool,
+  Worker
+}
+import gears.async.io.{Deadline, IpAddress, Received, Slot, SocketOption, SocketOptions}
 
 import java.nio.ByteBuffer
 import scala.concurrent.duration.FiniteDuration
@@ -54,28 +53,40 @@ sealed trait EventPollingOp extends BackendOp[EventPoller]:
   /** Registers this operation on `worker`'s timer heap (see `EventPoller.Timer`). */
   protected final def holdTimer(worker: EventPoller): Unit = worker.addTimer(this)
 
+/** [[EventPollingOp]] that waits for handle readiness on an [[EventPoller]]. */
 sealed trait EventPollingReadinessOp extends EventPollingOp, BackendOp.Readiness[EventPoller]
 
+/** [[EventPollingOp]] that completes synchronously without waiting on an [[EventPoller]]. */
 sealed trait EventPollingImmediateOp extends EventPollingOp, BackendOp.Immediate[EventPoller]
 
+/** [[EventPollingReadinessOp]] for byte-stream read operations (single, scatter, and pooled reads). */
 sealed trait EventPollingReadableOp extends EventPollingReadinessOp
 
+/** [[EventPollingReadinessOp]] for byte-stream write operations (single and gather writes). */
 sealed trait EventPollingWritableOp extends EventPollingReadinessOp
 
+/** [[EventPollingReadinessOp]] for accepting incoming stream connections on a listener. */
 sealed trait EventPollingAcceptOp extends EventPollingReadinessOp
 
+/** [[EventPollingOp]] whose blocking work runs off worker threads (regular files, DNS, and custom blocking calls). */
 sealed trait EventPollingOffThreadOp extends EventPollingOp, BackendOp.OffThread[EventPoller]
 
+/** [[EventPollingReadinessOp]] for sending or receiving datagram packets. */
 sealed trait EventPollingDatagramOp extends EventPollingReadinessOp
 
+/** [[EventPollingOp]] that initiates a stream connection and waits for it to complete on an [[EventPoller]]. */
 sealed trait EventPollingConnectOp extends EventPollingOp, BackendOp.Connect[EventPoller]
 
+/** [[EventPollingOp]] that waits for a relative duration on a worker's timer heap. */
 sealed trait EventPollingTimerOp extends EventPollingOp, BackendOp.Timed[EventPoller]
 
+/** [[EventPollingImmediateOp]] that creates an anonymous POSIX pipe. */
 sealed trait EventPollingPipeOp extends EventPollingImmediateOp
 
+/** [[EventPollingOp]] implementing [[Deadline]], waiting on a worker's timer heap until a resettable deadline. */
 sealed trait EventPollingDeadlineOp extends EventPollingOp, BackendOp.Timed[EventPoller], Deadline
 
+/** [[EventPollingOp]] that closes an [[EventPollingHandle]], waiting for in-flight work to finish. */
 sealed trait EventPollingCloseOp extends EventPollingOp, BackendOp.Close[EventPoller]
 
 private[eventpolling] final class EventPollingRead(handle: EventPollingWaitingReadable, buf: ByteBuffer)
