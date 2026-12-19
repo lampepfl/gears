@@ -1,21 +1,20 @@
 //> using scala 3.7.4
 //> using jvm system
-//> using dep io.netty:netty-codec-base:4.2.21.Final
+//> using dep io.netty:netty-codec-base:4.2.22.Final
+
+import java.net.{InetAddress, InetSocketAddress}
+import java.nio.channels.spi.SelectorProvider
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CountDownLatch, LinkedBlockingQueue, TimeUnit}
 
 import io.netty.bootstrap.{Bootstrap, ServerBootstrap}
 import io.netty.buffer.{ByteBuf, ByteBufUtil, Unpooled}
 import io.netty.channel.*
 import io.netty.channel.nio.NioIoHandler
-import io.netty.channel.socket.{ChannelInputShutdownEvent, DatagramPacket, DuplexChannel, SocketProtocolFamily}
 import io.netty.channel.socket.nio.{NioDatagramChannel, NioServerSocketChannel, NioSocketChannel}
+import io.netty.channel.socket.{ChannelInputShutdownEvent, DatagramPacket, DuplexChannel, SocketProtocolFamily}
 import io.netty.handler.codec.FixedLengthFrameDecoder
 import io.netty.util.ReferenceCountUtil
-
-import java.net.{InetAddress, InetSocketAddress}
-import java.nio.channels.spi.SelectorProvider
-import java.util.concurrent.{CountDownLatch, LinkedBlockingQueue, TimeUnit}
-import java.util.concurrent.atomic.AtomicInteger
-
 import Cache.*
 
 /** IP socket benchmark scenarios from `CapBench` implemented over Netty's NIO transport (see `../README.md`).
@@ -45,8 +44,7 @@ object NettyBench {
 
   // ---- TCP ping-pong: a frame decoder ahead of each of these makes whole messages of what is read
 
-  /** Server echo handler that echoes each complete message back and registers the channel in `accepted` on
-    * activation.
+  /** Server echo handler that echoes each complete message back and registers the channel in `accepted` on activation.
     */
   private final class Echo(accepted: LinkedBlockingQueue[Channel]) extends Handler {
     override def channelActive(ctx: ChannelHandlerContext): Unit = {
@@ -89,7 +87,8 @@ object NettyBench {
     private var left = chunks
     private val written = listener(future => next(future.channel()))
 
-    override def handlerAdded(ctx: ChannelHandlerContext): Unit = chunk = ctx.alloc().directBuffer(Chunk).writeZero(Chunk)
+    override def handlerAdded(ctx: ChannelHandlerContext): Unit = chunk =
+      ctx.alloc().directBuffer(Chunk).writeZero(Chunk)
     override def handlerRemoved(ctx: ChannelHandlerContext): Unit = { val _ = chunk.release() }
 
     override def userEventTriggered(ctx: ChannelHandlerContext, event: AnyRef): Unit =
@@ -109,7 +108,9 @@ object NettyBench {
       accepted.add(ctx.channel())
       ctx.fireChannelActive()
     }
-    override def channelRead(ctx: ChannelHandlerContext, bytes: AnyRef): Unit = { val _ = ReferenceCountUtil.release(bytes) }
+    override def channelRead(ctx: ChannelHandlerContext, bytes: AnyRef): Unit = {
+      val _ = ReferenceCountUtil.release(bytes)
+    }
     override def userEventTriggered(ctx: ChannelHandlerContext, event: AnyRef): Unit =
       if event eq ChannelInputShutdownEvent.INSTANCE then done.countDown() else ctx.fireUserEventTriggered(event)
   }
@@ -585,7 +586,7 @@ object NettyBench {
           case "udp-pingpong"   => udpEcho("udp-pingpong", 1, n(100_000), connect = false)
           case "udp-concurrent" => udpEcho("udp-concurrent", connections, n(5_000), connect = false)
           case "udp-connected"  => udpEcho("udp-connected", 1, n(100_000), connect = true)
-          case "tcp-realistic" =>
+          case "tcp-realistic"  =>
             tcpRealistic("tcp-realistic", connections, n(2_000), 1)(new CacheServing(_, together = false))
           case "tcp-realistic-bulk" =>
             tcpRealistic("tcp-realistic-bulk", connections, n(2_000), Batch)(new CacheServing(_, together = true))
