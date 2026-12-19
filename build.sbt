@@ -48,7 +48,7 @@ lazy val root =
         name := "Gears",
         publish / skip := false,
         versionScheme := Some("early-semver"),
-        libraryDependencies += "org.scalameta" %% "munit" % "1.3.6" % Test,
+        libraryDependencies += "org.scalameta" %% "munit" % "1.3.7" % Test,
         testFrameworks += MUnitFramework
       )
     )
@@ -142,7 +142,7 @@ lazy val jsGlueModules = Seq(
 // their own, each in a subpackage of `gears.async.io`, which is what lets them reach what the interface keeps
 // `private[io]`.
 
-val munit = "org.scalameta" %% "munit" % "1.3.6"
+val munit = "org.scalameta" %% "munit" % "1.3.7"
 
 val mainargs = "com.lihaoyi" %% "mainargs" % "0.7.8"
 
