@@ -1,6 +1,6 @@
 //> using scala 3.8.4
 //> using jvm system
-//> using dep com.softwaremill.ox::core:1.0.2
+//> using dep com.softwaremill.ox::core:1.0.9
 //> using files ../loom/BlockingScenarios.scala ../loom/Cache.scala
 //> using mainClass OxBench
 
