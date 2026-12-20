@@ -214,7 +214,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
         if res == 0 || res == -errno.ENOENT then r.stopAsked()
       }
 
-  private[uring] def collectNow(): Unit = ring.collectNow(dispatch): Unit
+  private[uring] def collectNow(): Unit = ring.collectNow(): Unit
 
   /** Stops `r` for a read on another worker that waits to take it over, and wakes that read once it may. */
   private[uring] def release(r: Receiver): Unit =
@@ -236,10 +236,6 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
       r.drop()
       if !r.armed then receivers -= r
     }
-
-  ring.onReceive = new Ring.OnReceive {
-    def receive(id: Long, res: Int, flags: Int): Unit = received(id, res, flags)
-  }
 
   private def received(id: Long, res: Int, flags: Int): Unit = {
     val r = armed.getOrNull(id)
@@ -312,7 +308,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
   private val backlog = scala.collection.mutable.ArrayBuffer.empty[Command]
   private var nextId = Ring.InternalId + 1
 
-  ring.onSubmit = () =>
+  private def beforeSubmit(): Unit =
     if prepared.nonEmpty then {
       var closed = 0
       var i = 0
@@ -342,7 +338,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
     }
 
   // - a submission the kernel cut short leaves entries in the queue: they are looked at again after the next one
-  ring.afterSubmit = () =>
+  private def afterSubmit(): Unit =
     if submitted.nonEmpty then {
       val cutShort = ring.hasUnsubmitted
       var kept = 0
@@ -445,7 +441,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
 
   // ---- completions
 
-  private val dispatch: (Long, Int) => Unit = (id, res) => {
+  private def dispatch(id: Long, res: Int): Unit = {
     val c = inFlight.getOrNull(id)
     if c != null then {
       inFlight -= id
@@ -590,9 +586,15 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
       if hasGivenUp then wakeWaiting()
       else ring.wake()
 
-  private val hasWork: Ring.Check = new Ring.Check {
-    def check(): Boolean = !isEmpty() || !ringTasks.isEmpty() || backlog.nonEmpty
-  }
+  private def hasWork: Boolean = !isEmpty() || !ringTasks.isEmpty() || backlog.nonEmpty
+
+  ring.attach(new Ring.Hooks {
+    def beforeSubmit(): Unit = UringWorker.this.beforeSubmit()
+    def afterSubmit(): Unit = UringWorker.this.afterSubmit()
+    def completed(id: Long, res: Int): Unit = dispatch(id, res)
+    def received(id: Long, res: Int, flags: Int): Unit = UringWorker.this.received(id, res, flags)
+    def hasWork: Boolean = UringWorker.this.hasWork
+  })
 
   private var failedWaits = 0
 
@@ -600,13 +602,13 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
     runRingTasks()
     if hasGivenUp then {
       val timeout =
-        if hasWork.check() then 0L
+        if hasWork then 0L
         else if deadlineTask < 0 then -1L
         else math.max(deadlineTask - System.nanoTime(), 0L)
       waitWithoutQueue(timeout)
     } else
       try {
-        ring.await(deadlineTask, hasWork, spin = inFlight.nonEmpty || readsOnReceives.get() > 0)(dispatch)
+        ring.await(deadlineTask, spin = inFlight.nonEmpty || readsOnReceives.get() > 0)
         failedWaits = 0
       } catch {
         case failure: IOException =>

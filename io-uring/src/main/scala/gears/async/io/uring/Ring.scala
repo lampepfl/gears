@@ -62,12 +62,17 @@ private[uring] final class Ring(entries: Int, completions: Int) {
       }
   }
 
-  // - `hasWork` is asked after `onSubmit`, which may resume futures: asked before, the worker could sleep with work
-  def await(deadline: Long, hasWork: Ring.Check, spin: Boolean)(dispatch: (Long, Int) => Unit): Unit = {
+  private var hooks: Ring.Hooks = Ring.NoHooks
+
+  /** Its worker's hooks, given once, before the worker first waits. */
+  def attach(worker: Ring.Hooks): Unit = hooks = worker
+
+  // - `hasWork` is asked after `beforeSubmit`, which may resume futures: asked before, the worker could sleep with work
+  def await(deadline: Long, spin: Boolean): Unit = {
     armWake()
-    onSubmit()
+    hooks.beforeSubmit()
     var res = 0
-    if signalled.get() || hasWork.check() then res = submitPrepared()
+    if signalled.get() || hooks.hasWork then res = submitPrepared()
     else {
       val arrived = spin && {
         checkSubmitted(submitPrepared())
@@ -76,10 +81,12 @@ private[uring] final class Ring(entries: Int, completions: Int) {
       }
       if !arrived then {
         sleeping.set(true)
+        // - a full queue can leave the eventfd's read unarmed: a wake would then go unseen, so the sleep is short
+        val until = if wakeArmed then deadline else Ring.deadlineWithin(deadline, Ring.UnarmedWaitNanos)
         val wait =
           if signalled.get() then 0L
-          else if deadline < 0 then -1L
-          else math.max(deadline - System.nanoTime(), 0L)
+          else if until < 0 then -1L
+          else math.max(until - System.nanoTime(), 0L)
         if wait == 0 then {
           sleeping.set(false)
           if io_uring_sq_ready(ring).toInt > 0 then res = io_uring_submit(ring)
@@ -88,9 +95,9 @@ private[uring] final class Ring(entries: Int, completions: Int) {
     }
     sleeping.set(false)
     signalled.set(false)
-    afterSubmit()
+    hooks.afterSubmit()
     checkSubmitted(res)
-    reap(dispatch)
+    reap()
   }
 
   private def checkSubmitted(res: Int): Unit =
@@ -114,18 +121,12 @@ private[uring] final class Ring(entries: Int, completions: Int) {
     arrived
   }
 
-  var onSubmit: () => Unit = () => ()
-
-  var afterSubmit: () => Unit = () => ()
-
-  var onReceive: Ring.OnReceive = Ring.NoReceive
-
   // - never inside a reap: its batch is the reap's
-  def collectNow(dispatch: (Long, Int) => Unit): Boolean =
+  def collectNow(): Boolean =
     !closed && !reaping && {
       val state = io_uring_spin_check(ring)
       if state == 2 then io_uring_get_events(ring): Unit
-      if state != 0 then reap(dispatch)
+      if state != 0 then reap()
       true
     }
 
@@ -155,9 +156,9 @@ private[uring] final class Ring(entries: Int, completions: Int) {
     else {
       var sqe = io_uring_get_sqe(ring)
       if sqe == null then {
-        onSubmit()
+        hooks.beforeSubmit()
         val res = io_uring_submit(ring)
-        afterSubmit()
+        hooks.afterSubmit()
         checkSubmitted(res)
         sqe = io_uring_get_sqe(ring)
       }
@@ -189,14 +190,14 @@ private[uring] final class Ring(entries: Int, completions: Int) {
 
   private var reaping = false
 
-  private def reap(dispatch: (Long, Int) => Unit): Unit = {
+  private def reap(): Unit = {
     reaping = true
-    try reapAll(dispatch)
+    try reapAll()
     finally reaping = false
     armWake()
   }
 
-  private def reapAll(dispatch: (Long, Int) => Unit): Unit = {
+  private def reapAll(): Unit = {
     var more = true
     while more do {
       val count = io_uring_peek_batch_cqe(ring, batch, MaxBatch.toUInt).toInt
@@ -207,8 +208,8 @@ private[uring] final class Ring(entries: Int, completions: Int) {
         val res = cqe.res
         io_uring_cq_advance(ring, 1.toUInt)
         if id == Ring.WakeId then wakeArmed = false
-        else if id >= Ring.ReceiveBase then onReceive.receive(id, res, cqe.flags.toInt)
-        else if id != Ring.InternalId then dispatch(id, res)
+        else if id >= Ring.ReceiveBase then hooks.received(id, res, cqe.flags.toInt)
+        else if id != Ring.InternalId then hooks.completed(id, res)
         i += 1
       }
       if count < MaxBatch then
@@ -245,15 +246,33 @@ private[uring] object Ring {
   // - ping-pong over a Unix socket: 13.7 µs without the spin, 7.4 µs with 20 µs (results/2026-11-16-backends)
   inline val SpinNanos = 20_000L
 
+  inline val UnarmedWaitNanos = 1_000_000L
+
+  private def deadlineWithin(deadline: Long, nanos: Long): Long = {
+    val soon = System.nanoTime() + nanos
+    if deadline < 0 then soon else math.min(deadline, soon)
+  }
+
   inline val WakeId = 0L
   inline val InternalId = 1L
   inline val ReceiveBase = 1L << 62
 
-  abstract class Check { def check(): Boolean }
+  /** What a ring asks of its worker, on the worker's thread. */
+  abstract class Hooks {
+    def beforeSubmit(): Unit
+    def afterSubmit(): Unit
+    def completed(id: Long, res: Int): Unit
+    def received(id: Long, res: Int, flags: Int): Unit
+    def hasWork: Boolean
+  }
 
-  abstract class OnReceive { def receive(id: Long, res: Int, flags: Int): Unit }
-
-  private object NoReceive extends OnReceive { def receive(id: Long, res: Int, flags: Int): Unit = () }
+  private object NoHooks extends Hooks {
+    def beforeSubmit(): Unit = ()
+    def afterSubmit(): Unit = ()
+    def completed(id: Long, res: Int): Unit = ()
+    def received(id: Long, res: Int, flags: Int): Unit = ()
+    def hasWork: Boolean = false
+  }
 
   def failure(what: String, res: Int): IOException = Results.failure(what, res)
 

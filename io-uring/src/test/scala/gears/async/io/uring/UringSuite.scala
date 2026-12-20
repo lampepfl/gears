@@ -362,6 +362,13 @@ class UringSuite extends munit.FunSuite {
   test("an entry counts as pending until a submission takes it, also once the queue's counters wrap") {
     import uringStructOps.*
     val ring = new Ring(8, 16)
+    ring.attach(new Ring.Hooks {
+      def beforeSubmit(): Unit = ()
+      def afterSubmit(): Unit = ()
+      def completed(id: Long, res: Int): Unit = ()
+      def received(id: Long, res: Int, flags: Int): Unit = ()
+      def hasWork: Boolean = true
+    })
     try {
       var id = 100L
       var before = Seq.empty[(Ptr[uring.io_uring_sqe], Long)]
@@ -376,7 +383,7 @@ class UringSuite extends munit.FunSuite {
         entries.foreach((sqe, id) => assert(ring.pending(sqe, id), s"round $round: prepared, not yet submitted"))
         // - the slots the last round's entries had, now another entry's
         before.foreach((sqe, id) => assert(!ring.pending(sqe, id), s"round $round: taken by the kernel, slot reused"))
-        ring.await(System.nanoTime(), hasWork = () => true, spin = false)((_, _) => ())
+        ring.await(System.nanoTime(), spin = false)
         entries.foreach((sqe, id) => assert(!ring.pending(sqe, id), s"round $round: submitted"))
         before = entries
       }

@@ -1,6 +1,9 @@
 #define _GNU_SOURCE
 
 #if defined(__linux__) && __has_include(<liburing.h>)
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "gears io-uring writes io_uring_sqe fields and socket addresses as a little-endian machine has them"
+#endif
 #include <liburing.h>
 #include <string.h>
 

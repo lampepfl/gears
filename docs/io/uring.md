@@ -13,8 +13,9 @@ A read, a write, an accept, a connect, a datagram's send or receive, a pooled re
 are commands (`Command`). A command is tried at once with a non-blocking system call (`tryAtOnce`); if that would
 block, it becomes one submission queue entry on its performer's worker's ring (`prepare`), and the completion that
 answers it goes to `finish`, which says whether it is done or is to be submitted again. The next wait of the worker
-submits what it prepared and waits for completions in one `io_uring_enter`; a worker with entries in the kernel first
-watches its completion queue for up to 20 µs (`Ring.SpinNanos`), which saves a round trip its sleep and wake-up.
+submits what it prepared and waits for completions in one `io_uring_enter`. A worker with entries in the kernel
+submits first, then watches its completion queue for up to 20 µs (`Ring.SpinNanos`) before it sleeps, which saves the
+round trip of a sleep and a wake-up when a completion comes soon.
 
 The kernel owns an entry's buffers from its submission until its completion has been reaped, or until a synchronous
 cancel (`IORING_REGISTER_SYNC_CANCEL`, Linux 6.0) has returned: a command claims its handle's work for as long, so that
