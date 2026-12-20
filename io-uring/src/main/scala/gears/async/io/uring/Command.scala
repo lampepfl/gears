@@ -2,7 +2,6 @@ package gears.async.io
 package uring
 
 import gears.async.Async
-import gears.async.CompletionGroup
 import gears.async.Listener
 import gears.async.io.posix.NativeBuffer
 import gears.async.io.posix.NonBlocking
@@ -10,6 +9,7 @@ import gears.async.io.posix.Unblocked
 import gears.async.io.shareable.BackendOp
 import gears.async.io.shareable.Checks
 import gears.async.io.shareable.OpPerformer
+import gears.async.io.shareable.Parking
 import gears.async.io.shareable.RepeatableAbstractTimerHeapOp
 import gears.async.io.shareable.SingleUseAbstractTimerHeapOp
 import gears.async.io.shareable.TimeoutOnWake
@@ -33,7 +33,7 @@ import uringStructOps.*
 
 /** An op of this backend's, of one of the kinds a backend has (see `BackendOp`), or a command of the ring's. */
 trait UringOp extends BackendOp[UringWorker]:
-  final def _holdTimer(worker: UringWorker): Unit = worker.addTimer(this)
+  protected final def holdTimer(worker: UringWorker): Unit = worker.addTimer(this)
 
 // - the kernel owns its buffers from submission until its completion is reaped, or a synchronous cancel returns
 // - only its worker touches its entry; anyone else goes through that worker's ring tasks
@@ -211,14 +211,14 @@ private[uring] abstract class Command extends RepeatableAbstractTimerHeapOp, Uri
   /** On the performer's thread, the op given to its worker: its outcome, or, cancelled or out of time, what the kernel
     * did before it let go.
     */
-  private[uring] final def awaitOutcome(worker: UringWorker)(using async: Async): Unit =
+  private[uring] final def awaitOutcome(worker: UringWorker)(using Async): Unit =
     try parkUntilSettled()
     catch {
       case stopped: Throwable =>
         if !hasLetGo then {
           wantOut = true
           worker.takeBack(this, performance)
-          async.withGroup(CompletionGroup.Unlinked).await(letGo)
+          Parking.parkUncancelled(letGo)
         }
         if !lateSuccess then throw stopped
     }

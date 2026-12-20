@@ -119,18 +119,18 @@ class UringOnTwoIpStreamSuite extends IpStreamContract with OnWorkers(2) {
   val backend: Backend { type Interface <: IpStreams } = UringBackend
 }
 
-class UringRunEndSuite extends RunEndContract {
+class UringProgramEndSuite extends ProgramEndContract {
   val backend: Backend { type Interface <: IpStreams } = UringBackend
 }
 
-class UringOnOneRunEndSuite extends RunEndContract with OnWorkers(1) {
+class UringOnOneProgramEndSuite extends ProgramEndContract with OnWorkers(1) {
   val backend: Backend { type Interface <: IpStreams } = UringBackend
 }
 
-class UringThreadedRunSuite extends ThreadedRunContract {
+class UringThreadedProgramSuite extends ThreadedProgramContract {
   val backend: Backend { type Interface <: Blocking & IpStreams } = UringBackend
 }
 
-class UringOnOneThreadedRunSuite extends ThreadedRunContract with OnWorkers(1) {
+class UringOnOneThreadedProgramSuite extends ThreadedProgramContract with OnWorkers(1) {
   val backend: Backend { type Interface <: Blocking & IpStreams } = UringBackend
 }

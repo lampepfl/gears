@@ -201,14 +201,9 @@ private[uring] object UringSockets extends PosixSocketOpener {
     new ListenerHandle(fd, kind, ipv6, accepting, bound, owner)
   }
 
-  /** The connection `fd`, accepted on `listener` close-on-exec and non-blocking, with the options it gives. */
+  /** The connection `fd`, accepted on `listener` non-blocking, opened in `listener`'s run. */
   def accepted(listener: ListenerHandle, fd: Int): ConnectionHandle = {
-    try
-      for (option, value) <- SocketOption.accepted(listener.accepting, listener.kind) do
-        gears.async.io.posix.PosixSocketOptions.set(fd, listener.ipv6, option, value)
-    catch case _: java.io.IOException => ()
-    val kind = if listener.kind.unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
-    val connection = new ConnectionHandle(fd, kind, listener.ipv6, listener.owner)
+    val connection = adopt(listener, fd)
     connection.open()
     connection
   }

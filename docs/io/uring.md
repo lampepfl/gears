@@ -90,8 +90,8 @@ up, which is fatal to the program, as for every pool backend.
 
 ## Tests
 
-The testkit's contracts run on the default pool, on one worker and, for IP streams, on two (`UringSuites`), with
-`io-poller`'s run-end contract. `UringSuite` checks what only io_uring has: a read cancelled as its data arrives either
+The testkit's contracts run on the default pool, on one worker and, for IP streams, on two (`UringSuites`), the
+program-end contracts with them. `UringSuite` checks what only io_uring has: a read cancelled as its data arrives either
 completes with it or takes nothing; a cancel of a read whose queue slot a newer entry has takes back the right one; a
 close between a read's preparation and its submission, and closes reaching entries on other workers' rings; a failing
 ring, a kernel worker's read in it; pooled reads holding at most half the pool, waiting while it is empty, and ended by

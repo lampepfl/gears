@@ -23,7 +23,7 @@ private[uring] object Results {
   }
 }
 
-final class HandleClosedException(handle: AnyRef) extends ClosedChannelException {
+private[uring] final class HandleClosedException(handle: AnyRef) extends ClosedChannelException {
   override def getMessage: String = s"$handle is closed"
   override def fillInStackTrace(): Throwable = this
 }

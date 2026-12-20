@@ -6,6 +6,7 @@ import gears.async.io.shareable.BackendOp
 import gears.async.io.shareable.HandleOwner
 import gears.async.io.shareable.PoolOpWorker
 import gears.async.io.shareable.PoolSource
+import gears.async.io.shareable.SpinGuardedHeap
 import gears.async.io.shareable.Starvation
 import gears.async.io.shareable.WorkpoolScheduler
 import gears.async.native.NativeSuspend
@@ -81,7 +82,8 @@ object UringScheduler {
   */
 final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring, pool: UringScheduler)
     extends PoolOpWorker[UringWorker](id, owner),
-      PoolSource {
+      PoolSource,
+      SpinGuardedHeap {
   type Op = UringOp
   type Handle = Nothing
 
@@ -89,19 +91,6 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
 
   protected[io] def performBlocking(work: BackendOp.OffThread[UringWorker])(using Async): Unit =
     work.performInPlace(this)
-
-  // ---- the heap's guard: a flag, as `EventPoller` has it
-
-  private val heapClaimed = new java.util.concurrent.atomic.AtomicBoolean(false)
-
-  protected def claimHeap(): Unit =
-    if !heapClaimed.compareAndSet(false, true) then
-      var tries = 0
-      while !heapClaimed.compareAndSet(false, true) do
-        tries += 1
-        if tries < 64 then Thread.onSpinWait() else Thread.`yield`()
-
-  protected def releaseHeap(): Unit = heapClaimed.set(false)
 
   // ---- the ring, its own thread's alone
 

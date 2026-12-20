@@ -2,7 +2,7 @@ package gears.async.io
 package uring
 
 import gears.async.io.posix.PosixSockets
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 
 import java.nio.charset.StandardCharsets
 import scala.scalanative.posix.sys.socket
@@ -23,7 +23,7 @@ private[uring] object Addresses {
     java.util.Arrays.fill(b, 0.toByte)
     address match {
       case asked: IpSocketAddress =>
-        val target = if ipv6Socket then IpAddresses.mapped(asked) else asked
+        val target = if ipv6Socket then asked.toMappedV6 else asked
         val ip = target.address
         val port = target.port
         val octets = ip.bytes

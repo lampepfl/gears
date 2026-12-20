@@ -20,7 +20,7 @@ import gears.async.io.shareable.AbstractResolveOp
 import gears.async.io.shareable.BackendOp
 import gears.async.io.shareable.Checks as Shared
 import gears.async.io.shareable.HandleOwner
-import gears.async.io.shareable.IpAddresses
+import gears.async.io.shareable.IpAddresses.*
 import gears.async.io.shareable.PoolRun
 import gears.async.io.shareable.Starvation
 
@@ -69,7 +69,7 @@ private[uring] final class UringDeadline(initial: Long) extends AbstractMakeDead
 private[uring] final class MakePipe(read: Slot[UringReadable], write: Slot[UringWritable])
     extends AbstractMakePipeOp[UringReadable, UringWritable](read, write),
       UringImmediateOp {
-  def _pipe(owner: HandleOwner): (UringReadable, UringWritable) = {
+  protected def pipe(owner: HandleOwner): (UringReadable, UringWritable) = {
     val (r, w) = Descriptors.pipe()
     try {
       UringHandle.closeOnExec(r)
@@ -87,7 +87,7 @@ private[uring] final class MakePipe(read: Slot[UringReadable], write: Slot[Uring
 private[uring] final class Listen(address: SocketAddress, options: SocketOptions, into: Slot[ListenerHandle])
     extends AbstractOpenOp(into),
       UringImmediateOp {
-  def _open(owner: HandleOwner): ListenerHandle = UringSockets.listen(address, options, owner)
+  protected def open(owner: HandleOwner): ListenerHandle = UringSockets.listen(address, options, owner)
   override def toString: String = s"listen on $address"
 }
 
@@ -100,7 +100,7 @@ private[uring] final class OpenDatagram[D <: DatagramHandle](
 )(make: (Int, Boolean, UnixBinding | Null, HandleOwner) => D)
     extends AbstractOpenOp(into),
       UringImmediateOp {
-  def _open(owner: HandleOwner): D =
+  protected def open(owner: HandleOwner): D =
     UringSockets.openDatagram(local, remote, options, kind, owner) { (fd, ipv6, bound, owner) =>
       UringHandle.closeOnExec(fd)
       make(fd, ipv6, bound, owner)
@@ -110,7 +110,7 @@ private[uring] final class OpenDatagram[D <: DatagramHandle](
 private[uring] final class ShutdownOutput(connection: ConnectionHandle)
     extends AbstractHandleCallOp(connection),
       UringImmediateOp {
-  def _call(connection: ConnectionHandle): Unit = PosixSockets.shutdownOutput(connection.fd)
+  protected def call(connection: ConnectionHandle): Unit = PosixSockets.shutdownOutput(connection.fd)
 }
 
 private[uring] final class OpenFifo[K <: UringHandle](path: String, write: Boolean, into: Slot[K])(
@@ -118,7 +118,7 @@ private[uring] final class OpenFifo[K <: UringHandle](path: String, write: Boole
 ) extends AbstractOpenOp(into),
       UringImmediateOp {
   Shared.checkPath(path)
-  def _open(owner: HandleOwner): K = {
+  protected def open(owner: HandleOwner): K = {
     val fd = Descriptors.openFifo(path, write)
     try {
       UringHandle.closeOnExec(fd)
@@ -140,7 +140,7 @@ private[uring] final class RunBlockingValue[A <: AnyRef](body: () => A, into: Sl
 private[uring] final class Resolve(host: String, into: Slot[List[IpAddress]])
     extends AbstractResolveOp(host, into),
       UringOffThreadOp {
-  def _lookup(host: String): List[IpAddress] = PosixResolver.lookup(host) match {
+  protected def lookup(host: String): List[IpAddress] = PosixResolver.lookup(host) match {
     case Right(addresses) => addresses
     case Left(error)      => throw new java.io.IOException(s"Failed to resolve $host: $error")
   }
@@ -151,7 +151,7 @@ private[uring] final class Resolve(host: String, into: Slot[List[IpAddress]])
 private[uring] final class OpenFile(path: String, write: Boolean, into: Slot[FileHandle])
     extends AbstractOpenFileOp(path, write, into),
       UringOffThreadOp {
-  def _openFile(path: String, write: Boolean, owner: HandleOwner): FileHandle = {
+  protected def openFile(path: String, write: Boolean, owner: HandleOwner): FileHandle = {
     val fd = Descriptors.openFile(path, write)
     try {
       UringHandle.closeOnExec(fd)
@@ -299,7 +299,7 @@ object UringOps
   ): UringOp = {
     val kind = SocketOption.Kind.ConnectedDatagram
     Shared.checkOptions(options, supports, kind)
-    val (from, to) = IpAddresses.pair(local, remote)
+    val (from, to) = local.pairedWith(remote)
     OpenDatagram(from, to, options, kind, into)((fd, ipv6, _, owner) => new ConnectedDatagramHandle(fd, ipv6, owner))
   }
 
