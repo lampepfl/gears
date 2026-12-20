@@ -27,8 +27,8 @@ private[io] object NativeBuffer {
   def addressable(buf: ByteBuffer): Boolean = buf.hasPointer() || buf.hasArray()
 
   /** Runs `body` with a kernel-addressable `ByteBuffer` representing `buf`: passes `buf` directly if it is already
-    * `addressable`, or stages it through a temporary native buffer (copying
-    * remaining bytes in if `copyIn`, and copying written bytes back and advancing `buf`'s position if `copyOut`).
+    * `addressable`, or stages it through a temporary native buffer (copying remaining bytes in if `copyIn`, and copying
+    * written bytes back and advancing `buf`'s position if `copyOut`).
     */
   inline def staged[A](buf: ByteBuffer, inline copyIn: Boolean, inline copyOut: Boolean)(
       inline body: ByteBuffer => A

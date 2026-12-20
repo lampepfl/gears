@@ -101,18 +101,21 @@ trait PosixSocketOpener {
     */
   final def accept(listener: Listener): Connection | Null = {
     val fd = NonBlocking.accept(listener.fd)
-    if fd < 0 then null
-    else {
-      val unix = listener.kind.unix
-      // A connection its client reset at once refuses options (EINVAL on macOS): it is delivered all the same, and
-      // its first read fails, as a reset connection's does, rather than failing the accept.
-      try
-        for p <- SocketOption.accepted(listener.accepting, listener.kind) do
-          PosixSocketOptions.set(fd, listener.ipv6, p.opt, p.value)
-      catch case _: IOException => ()
-      val kind = if unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
-      handleOf(fd)(makeConnection(fd, kind, listener.ipv6, listener.owner))
-    }
+    if fd < 0 then null else adopt(listener, fd)
+  }
+
+  /** Wraps `fd`, a non-blocking connection accepted on `listener` by any means, as `accept` does: applies inherited
+    * connection options, and returns a handle owned by `listener`'s run.
+    */
+  final def adopt(listener: Listener, fd: Int): Connection = {
+    // A connection its client reset at once refuses options (EINVAL on macOS): it is delivered all the same, and
+    // its first read fails, as a reset connection's does, rather than failing the accept.
+    try
+      for p <- SocketOption.accepted(listener.accepting, listener.kind) do
+        PosixSocketOptions.set(fd, listener.ipv6, p.opt, p.value)
+    catch case _: IOException => ()
+    val kind = if listener.kind.unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
+    handleOf(fd)(makeConnection(fd, kind, listener.ipv6, listener.owner))
   }
 
   /** Opens a non-blocking datagram socket of `kind`, optionally bound to `local` and connected to `remote`, passing the
