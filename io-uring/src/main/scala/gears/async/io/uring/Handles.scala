@@ -19,23 +19,25 @@ import scala.scalanative.posix.fcntl
 // - a command claims the handle's work until the kernel has let go of its entry: the descriptor is closed only then
 sealed abstract class UringHandle(fd: Int, kind: String, owner: HandleOwner) extends PosixKernelHandle(fd, owner) {
   private val rings = new ConcurrentHashMap[Ring, AtomicInteger]()
-  @volatile private var lastRing: Ring | Null = null
-  @volatile private var lastCount: AtomicInteger | Null = null
+  // - one reference, so a reader never pairs one ring with another's count
+  @volatile private var last: UringHandle.RingCount | Null = null
 
   /** Counts an entry on `ring`: the count, for the command to take it off again. */
   private[uring] def onRing(ring: Ring): AtomicInteger = {
-    var n = if lastRing eq ring then lastCount else null
-    if n == null then {
-      n = rings.get(ring)
-      if n == null then {
-        rings.putIfAbsent(ring, new AtomicInteger()): Unit
-        n = rings.get(ring)
+    val seen = last
+    val n =
+      if seen != null && (seen.ring eq ring) then seen.count
+      else {
+        var found = rings.get(ring)
+        if found == null then {
+          rings.putIfAbsent(ring, new AtomicInteger()): Unit
+          found = rings.get(ring)
+        }
+        last = UringHandle.RingCount(ring, found.nn)
+        found.nn
       }
-      lastCount = n
-      lastRing = ring
-    }
-    n.nn.incrementAndGet(): Unit
-    n.nn
+    n.incrementAndGet(): Unit
+    n
   }
 
   private[uring] def entriesOnRings: Int = {
@@ -56,7 +58,7 @@ sealed abstract class UringHandle(fd: Int, kind: String, owner: HandleOwner) ext
 
   private[uring] def takeReceiver(from: Receiver | Null, to: Receiver): Boolean = receiving.compareAndSet(from, to)
 
-  def isClosing: Boolean = getState != HandleState.OpenState
+  private[uring] def isClosing: Boolean = getState != HandleState.OpenState
 
   private[uring] def triesAtOnce: Boolean = true
 
@@ -83,6 +85,8 @@ sealed abstract class UringHandle(fd: Int, kind: String, owner: HandleOwner) ext
 }
 
 private[uring] object UringHandle {
+  final class RingCount(val ring: Ring, val count: AtomicInteger)
+
   def closeOnExec(fd: Int): Unit =
     if fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) < 0 then throw Results.failed("Failed to set FD_CLOEXEC")
 }
@@ -233,9 +237,11 @@ private[uring] final class Turns {
 
   def failWaiting(): Unit = {
     val waiting = synchronized {
-      val all = queue.toArray(new Array[Command](0)).toList
-      all.drop(1).foreach(queue.remove)
-      all.drop(1)
+      val first = queue.pollFirst()
+      val rest = queue.toArray(new Array[Command](0))
+      queue.clear()
+      if first != null then queue.addFirst(first)
+      rest
     }
     waiting.foreach(c => c.owner.nn.startTurn(c))
   }

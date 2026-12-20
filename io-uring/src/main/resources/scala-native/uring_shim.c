@@ -115,4 +115,6 @@ void gears_prep_recv_multishot(struct io_uring_sqe *sqe, int fd, int bgid, unsig
   sqe->buf_group = bgid;
   sqe->user_data = user_data;
 }
+#elif defined(__linux__)
+#error "gears io-uring needs liburing's headers (liburing-dev, liburing-devel)"
 #endif

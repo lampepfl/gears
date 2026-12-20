@@ -1,10 +1,12 @@
 package gears.async.io
 package uring
 
+import gears.async.io.posix.NativeBuffer
+
 import java.io.IOException
 import java.nio.ByteBuffer
 import scala.scalanative.libc.stdlib
-import scala.scalanative.memory.PointerBuffer
+import scala.scalanative.libc.string
 import scala.scalanative.posix.errno
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
@@ -50,12 +52,11 @@ private[uring] final class BufferRing(ring: Ring, entries: Int) {
         stdlib.free(base)
         throw failure
     }
-  private val views = Array.tabulate(entries)(i => PointerBuffer.wrap(base + i.toLong * Size, Size))
   private var lent = 0
 
   def free: Int = entries - lent
 
-  def view(bid: Int): ByteBuffer = views(bid)
+  def address(bid: Int): Ptr[Byte] = base + bid.toLong * Size
 
   def taken(): Unit = lent += 1
 
@@ -171,9 +172,8 @@ private[uring] final class Receiver(val worker: UringWorker, val handle: UringHa
       val bid = bids(head)
       val left = lengths(head) - taken
       val n = math.min(into.remaining(), left)
-      val view = buffers.view(bid)
-      view.limit(taken + n).position(taken)
-      into.put(view)
+      string.memcpy(NativeBuffer.atPosition(into), buffers.address(bid) + taken, n.toCSize): Unit
+      into.position(into.position() + n)
       if n == left then {
         head = (head + 1) % bids.length
         count -= 1

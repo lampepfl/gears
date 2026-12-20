@@ -29,8 +29,9 @@ private[uring] final class Ring(entries: Int, completions: Int) {
 
   private val wakeFd: Int = eventfd.eventfd(0.toUInt, eventfd.EFD_CLOEXEC)
   if wakeFd < 0 then {
+    val failure = Results.failed("Failed to create an eventfd")
     io_uring_queue_exit(ring)
-    throw Results.failed(s"Failed to create an eventfd")
+    throw failure
   }
   private val wakeBuffer = new Array[Byte](8)
   private val wakeWrite = {
@@ -162,6 +163,8 @@ private[uring] final class Ring(entries: Int, completions: Int) {
       }
       sqe
     }
+
+  def hasUnsubmitted: Boolean = !closed && io_uring_sq_ready(ring).toInt > 0
 
   def pending(sqe: Ptr[io_uring_sqe], id: Long): Boolean = !closed && io_uring_sqe_pending(ring, sqe, id.toULong) != 0
 

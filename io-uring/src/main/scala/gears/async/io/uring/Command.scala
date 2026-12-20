@@ -17,16 +17,18 @@ import gears.async.io.shareable.WorkpoolScheduler
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import scala.scalanative.posix.errno
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.uio
+import scala.scalanative.posix.unistd
 import scala.scalanative.runtime.ByteArray
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 import scala.util.Failure
 import scala.util.Try
-import scala.util.control.NonFatal
 
 import uring.*
 import uringStructOps.*
@@ -130,7 +132,7 @@ private[uring] abstract class Command extends RepeatableAbstractTimerHeapOp, Uri
   }
 
   private var ringOf: Ring | Null = null
-  private var ringCount: java.util.concurrent.atomic.AtomicInteger | Null = null
+  private var ringCount: AtomicInteger | Null = null
 
   // - a pooled read started again after parking is counted on its ring already
   private[uring] final def onRing(ring: Ring): Unit =
@@ -238,7 +240,7 @@ private[uring] object Command {
 }
 
 private[uring] trait OneShot extends Command {
-  private val used = new java.util.concurrent.atomic.AtomicBoolean()
+  private val used = new AtomicBoolean()
   override def check(): Unit = {
     if !used.compareAndSet(false, true) then throw new IllegalStateException(s"$this is one-shot, and was performed")
     super.check()
@@ -354,8 +356,7 @@ private[uring] trait Receiving extends Command {
   //   touches nothing of it until it is idle and taken over, or the read is handed to that worker
   private var moving = false
   private var stopAsked = false
-  private val onReceiver = new java.util.concurrent.atomic.AtomicBoolean()
-  private val onMove = new java.util.concurrent.atomic.AtomicBoolean()
+  private val waiting = new AtomicInteger(Receiving.Not)
 
   override private[uring] def performerOf(current: UringWorker): UringWorker = {
     var r = handle.receiver
@@ -429,7 +430,7 @@ private[uring] trait Receiving extends Command {
   }
 
   private def waitToMove(r: Receiver): Boolean = {
-    onMove.set(true)
+    waiting.set(Receiving.ToMove)
     handle.parked = this
     park()
     r.worker.release(r)
@@ -439,26 +440,31 @@ private[uring] trait Receiving extends Command {
 
   private def waitOnReceiver(r: Receiver): Boolean = {
     r.worker.readsOnReceives.incrementAndGet()
-    onReceiver.set(true)
+    waiting.set(Receiving.OnReceiver)
     handle.parked = this
     park()
     if handle.isClosing && leaveParking() then restart()
     false
   }
 
-  private[uring] final def waitsOnReceiver: Boolean = onReceiver.get() || onMove.get()
+  private[uring] final def waitsOnReceiver: Boolean = waiting.get() != Receiving.Not
 
-  private[uring] final def wantsStop: Boolean = onMove.get() || !arms
+  private[uring] final def wantsStop: Boolean = waiting.get() == Receiving.ToMove || !arms
 
   override private[uring] def leaveParking(): Boolean =
-    if onReceiver.compareAndSet(true, false) then {
-      if handle.parked eq this then handle.parked = null
-      owner.nn.readsOnReceives.decrementAndGet()
-      true
-    } else if onMove.compareAndSet(true, false) then {
-      if handle.parked eq this then handle.parked = null
-      true
-    } else directLeave()
+    waiting.getAndSet(Receiving.Not) match {
+      case Receiving.Not => directLeave()
+      case was           =>
+        if handle.parked eq this then handle.parked = null
+        if was == Receiving.OnReceiver then owner.nn.readsOnReceives.decrementAndGet(): Unit
+        true
+    }
+}
+
+private[uring] object Receiving {
+  inline val Not = 0
+  inline val OnReceiver = 1
+  inline val ToMove = 2
 }
 
 private[uring] final class ReadIntoBuffer(val handle: UringHandle, buf: ByteBuffer)
@@ -739,7 +745,7 @@ private[uring] final class Accept(val handle: ListenerHandle, into: Slot[Connect
     client >= 0
   }
 
-  override protected def dropResult(res: Int): Unit = if res >= 0 then scala.scalanative.posix.unistd.close(res): Unit
+  override protected def dropResult(res: Int): Unit = if res >= 0 then unistd.close(res): Unit
 }
 
 private[uring] final class AcceptAll(val handle: ListenerHandle, into: Slot[Array[ConnectionHandle]], max: Int)
@@ -761,7 +767,7 @@ private[uring] final class AcceptAll(val handle: ListenerHandle, into: Slot[Arra
         val client = Accepts.acceptNow(fd)
         if client < 0 then more = false else accepted += UringSockets.accepted(handle, client)
       } catch {
-        case NonFatal(_) if accepted.nonEmpty => more = false
+        case _: IOException if accepted.nonEmpty => more = false
       }
     }
     if accepted.nonEmpty then into.set(accepted.toArray)
@@ -813,7 +819,8 @@ private[uring] final class ReceiveFrom(
   override def tryAtOnce(): Boolean = {
     setUp()
     val n = Unblocked.recvmsg(fd, header.msg.asInstanceOf[Ptr[socket.msghdr]], Linux.MSG_DONTWAIT).toInt
-    Datagrams.atOnce(n, finish, staging)
+    val res = Datagrams.atOnce(n, staging)
+    res != Datagrams.Blocked && finish(res)
   }
 
   protected def finish(res: Int): Boolean =
@@ -871,7 +878,8 @@ private[uring] final class SendTo(
     setUp()
     val n =
       Unblocked.sendmsg(fd, header.msg.asInstanceOf[Ptr[socket.msghdr]], Linux.MSG_DONTWAIT | Linux.MSG_NOSIGNAL).toInt
-    Datagrams.atOnce(n, finish, staging)
+    val res = Datagrams.atOnce(n, staging)
+    res != Datagrams.Blocked && finish(res)
   }
 
   protected def finish(res: Int): Boolean =
@@ -888,12 +896,15 @@ private[uring] final class SendTo(
 }
 
 private object Datagrams {
-  def atOnce(n: Int, finish: Int => Boolean, staging: Staging): Boolean = {
+  inline val Blocked = Int.MinValue
+
+  /** What a non-blocking call returned, as its completion would have it, or `Blocked`, its staging ended. */
+  def atOnce(n: Int, staging: Staging): Int = {
     val res = if n >= 0 then n else -errno.errno
     if res == -errno.EAGAIN || res == -errno.EWOULDBLOCK || res == -errno.EINTR then {
       staging.end()
-      false
-    } else finish(res)
+      Blocked
+    } else res
   }
 }
 

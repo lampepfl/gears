@@ -2,6 +2,7 @@ package gears.async.io
 package uring
 
 import gears.async.io.posix.PosixSockets
+import gears.async.io.posix.Sockets
 import gears.async.io.shareable.IpAddresses.*
 
 import java.nio.charset.StandardCharsets
@@ -46,6 +47,7 @@ private[uring] object Addresses {
           28
         }
       case UnixAddress(path) =>
+        Sockets.checkUnixPathLength(path)
         val bytes = path.getBytes(StandardCharsets.UTF_8)
         family(b, AF_UNIX)
         System.arraycopy(bytes, 0, b, 2, bytes.length)

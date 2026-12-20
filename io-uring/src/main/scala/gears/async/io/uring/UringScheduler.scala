@@ -2,6 +2,7 @@ package gears.async.io
 package uring
 
 import gears.async.Async
+import gears.async.GearsCancellationException
 import gears.async.io.shareable.BackendOp
 import gears.async.io.shareable.HandleOwner
 import gears.async.io.shareable.PoolOpWorker
@@ -17,6 +18,7 @@ import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 import scala.util.Failure
 import scala.util.Try
+import scala.util.control.NonFatal
 
 import uring.*
 import uringStructOps.*
@@ -69,10 +71,10 @@ object UringScheduler {
     }
   }
 
-  inline val Entries = 256
+  private[uring] inline val Entries = 256
 
   // - rings are locked memory (8 MiB by default), and the kernel frees a closed one late
-  inline val Completions = 2048
+  private[uring] inline val Completions = 2048
 
   private[uring] val kept = new java.util.concurrent.ConcurrentLinkedQueue[Command]()
 }
@@ -116,7 +118,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
     var task = ringTasks.poll()
     while task != null do {
       try task.run()
-      catch case e: Throwable => e.printStackTrace()
+      catch case NonFatal(e) => e.printStackTrace()
       task = ringTasks.poll()
     }
   }
@@ -281,7 +283,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
           } else ring.cancelNow(r.id, wait = true)
         if res != 0 && res != -errno.ENOENT then letGo = false
         try disarmed(r)
-        catch case e: Throwable => e.printStackTrace()
+        catch case NonFatal(e) => e.printStackTrace()
       }
       r.lose(lost)
     }
@@ -298,7 +300,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
       if waiting != null && waiting.leaveParking() then
         if waiting.owner eq this then
           try settle(waiting, outcome, done = false)
-          catch case e: Throwable => e.printStackTrace()
+          catch case NonFatal(e) => e.printStackTrace()
         else waiting.owner.nn.startTurn(waiting)
     }
   }
@@ -312,40 +314,55 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
 
   ring.onSubmit = () =>
     if prepared.nonEmpty then {
-      var closed: scala.collection.mutable.ArrayBuffer[Command] | Null = null
-      prepared.foreach { c =>
+      var closed = 0
+      var i = 0
+      while i < prepared.length do {
+        val c = prepared(i)
         if c.state == Command.Stage.Prepared then {
           if c.handle.isClosing then {
             ring.nop(c.sqe)
             inFlight.remove(c.id)
             c.outOfRing()
-            if closed == null then closed = scala.collection.mutable.ArrayBuffer.empty[Command]
-            closed.nn += c
+            prepared(closed) = c
+            closed += 1
           } else {
             c.submitted()
             submitted += c
           }
         }
+        i += 1
       }
+      val ending = if closed == 0 then null else prepared.take(closed).toArray
       prepared.clear()
-      if closed != null then
-        closed.nn.foreach { c =>
+      if ending != null then
+        for c <- ending do {
           c.discardSubmission()
-          settle(c, Failure(c.handle.closedFailure), done = false)
+          settle(c, stoppedOutcome(c), done = false)
         }
     }
 
+  // - a submission the kernel cut short leaves entries in the queue: they are looked at again after the next one
   ring.afterSubmit = () =>
     if submitted.nonEmpty then {
-      submitted.foreach(c =>
-        if c.state == Command.Stage.Submitted && c.handle.isClosing then
-          if ring.pending(c.sqe, c.id) then {
-            ring.nop(c.sqe)
-            withdrawn(c)
-            c.deliver(Failure(c.handle.closedFailure), done = false)
-          } else ring.cancelNow(c.id, wait = false): Unit
-      )
-      submitted.clear()
+      val cutShort = ring.hasUnsubmitted
+      var kept = 0
+      var i = 0
+      while i < submitted.length do {
+        val c = submitted(i)
+        if c.state == Command.Stage.Submitted then
+          if c.handle.isClosing then
+            if ring.pending(c.sqe, c.id) then {
+              ring.nop(c.sqe)
+              withdrawn(c)
+              c.deliver(Failure(c.handle.closedFailure), done = false)
+            } else ring.cancelNow(c.id, wait = false): Unit
+          else if cutShort && ring.pending(c.sqe, c.id) then {
+            submitted(kept) = c
+            kept += 1
+          }
+        i += 1
+      }
+      submitted.dropRightInPlace(submitted.length - kept)
     }
 
   // ---- performing a command, on the performer's thread, which is this worker's
@@ -442,18 +459,15 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
           Failure(handle.closedFailure)
         } else if res == -errno.ECANCELED && c.wantOut then {
           c.discardSubmission()
-          Failure(new gears.async.GearsCancellationException())
+          stoppedOutcome(c)
         } else
           try
             if c.finishSubmission(res) then {
               done = true
               WorkpoolScheduler.SuccessUnit
-            } else if handle.isClosing then {
+            } else if handle.isClosing || c.wantOut then {
               c.discardSubmission()
-              Failure(handle.closedFailure)
-            } else if c.wantOut then {
-              c.discardSubmission()
-              Failure(new gears.async.GearsCancellationException())
+              stoppedOutcome(c)
             } else
               try {
                 if c.readyToSubmit() then submit(c)
@@ -466,7 +480,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
           catch case failure: Throwable => Failure(failure)
       if outcome != null then
         try settle(c, outcome, done)
-        catch case e: Throwable => e.printStackTrace()
+        catch case NonFatal(e) => e.printStackTrace()
     }
   }
 
@@ -494,13 +508,7 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
   private[uring] def startTurn(c: Command): Unit =
     runLater { () =>
       c.resume()
-      val handle = c.handle
-      if c.wantOut || c.settled || handle.isClosing then
-        settle(
-          c,
-          Failure(if handle.isClosing then handle.closedFailure else new gears.async.GearsCancellationException()),
-          done = false
-        )
+      if c.wantOut || c.settled || c.handle.isClosing then discardAndSettle(c, stoppedOutcome(c))
       else
         try {
           if c.doneAtOnce() then settle(c, WorkpoolScheduler.SuccessUnit, done = true)
@@ -508,8 +516,16 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
             c.onRing(ring)
             submit(c)
           }
-        } catch case failure: Throwable => settle(c, Failure(failure), done = false)
+        } catch case failure: Throwable => discardAndSettle(c, Failure(failure))
     }
+
+  private def stoppedOutcome(c: Command): Try[Unit] =
+    Failure(if c.handle.isClosing then c.handle.closedFailure else new GearsCancellationException())
+
+  private def discardAndSettle(c: Command, outcome: Try[Unit]): Unit = {
+    c.discardSubmission()
+    settle(c, outcome, done = false)
+  }
 
   // ---- taking a command back, its performer cancelled or out of time
 
@@ -608,10 +624,10 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
       backlog.clear()
       for c <- waiting do {
         c.outOfRing()
-        if c.handle.isClosing then settle(c, Failure(c.handle.closedFailure), done = false)
+        if c.handle.isClosing then discardAndSettle(c, stoppedOutcome(c))
         else
           try submit(c)
-          catch case failure: Throwable => settle(c, Failure(failure), done = false)
+          catch case failure: Throwable => discardAndSettle(c, Failure(failure))
       }
     }
 
@@ -647,13 +663,13 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
       c.outOfRing()
       if free then c.discardSubmission() else UringScheduler.kept.add(c)
       try settle(c, outcome, done = false)
-      catch case e: Throwable => e.printStackTrace()
+      catch case NonFatal(e) => e.printStackTrace()
     }
   }
 
   override def close(): Unit = {
     runRingTasks()
-    if !hasGivenUp then letGoOfAll(Failure(new gears.async.GearsCancellationException()))
+    if !hasGivenUp then letGoOfAll(Failure(new GearsCancellationException()))
     else ring.close()
   }
 }
