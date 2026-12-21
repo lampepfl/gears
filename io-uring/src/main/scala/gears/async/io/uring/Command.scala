@@ -247,14 +247,19 @@ private[uring] trait OneShot extends Command {
   }
 }
 
+// - whether to stage is decided at each submission: a buffer empty when the op was made may have bytes by then
 private[uring] final class Staging(bufs: Array[ByteBuffer], copyIn: Boolean, copyOut: Boolean) {
-  private val direct = Memory.allAddressable(bufs)
-  private val stands = if direct then bufs else new Array[ByteBuffer](bufs.length)
+  private var standIns: Array[ByteBuffer] | Null = null
+  private var staged = false
   private var zone: Zone | Null = null
 
   def begin(): Array[ByteBuffer] = {
-    if !direct then {
-      end()
+    end()
+    staged = !Memory.allAddressable(bufs)
+    if !staged then bufs
+    else {
+      if standIns == null then standIns = new Array[ByteBuffer](bufs.length)
+      val stands = standIns.nn
       var i = 0
       while i < bufs.length do {
         val b = bufs(i)
@@ -266,13 +271,15 @@ private[uring] final class Staging(bufs: Array[ByteBuffer], copyIn: Boolean, cop
           }
         i += 1
       }
+      stands
     }
-    stands
   }
 
-  def commit(n: Int): Unit = {
-    NonBlocking.advance(stands, n.toLong)
-    if !direct then {
+  def commit(n: Int): Unit =
+    if !staged then NonBlocking.advance(bufs, n.toLong)
+    else {
+      val stands = standIns.nn
+      NonBlocking.advance(stands, n.toLong)
       var i = 0
       while i < bufs.length do {
         val b = bufs(i)
@@ -281,7 +288,6 @@ private[uring] final class Staging(bufs: Array[ByteBuffer], copyIn: Boolean, cop
       }
       end()
     }
-  }
 
   def end(): Unit = {
     val z = zone

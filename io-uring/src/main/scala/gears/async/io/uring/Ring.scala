@@ -19,7 +19,12 @@ private[uring] final class Ring(entries: Int, completions: Int) {
 
   locally {
     val res = io_uring_init(entries.toUInt, ring, completions.toUInt)
-    if res < 0 then throw Ring.failure("Failed to set up io_uring", res)
+    if res < 0 then
+      throw Ring.failure(
+        if res == -errno.EPERM then "Failed to set up io_uring (kernel.io_uring_disabled, or a seccomp filter?)"
+        else "Failed to set up io_uring",
+        res
+      )
     val refusal = Ring.unsupported(ring)
     if refusal != null then {
       io_uring_queue_exit(ring)
@@ -280,7 +285,7 @@ private[uring] object Ring {
     val features = io_uring_features(ring).toInt
     val probe = io_uring_cancel_now(ring, InternalId.toULong, 1)
     if probe != -errno.ENOENT || (features & IORING_FEAT_NODROP) == 0 || (features & IORING_FEAT_EXT_ARG) == 0 then
-      new IOException(s"The io_uring backend needs Linux 6.0 or later (synchronous cancel: $probe)")
+      Results.failure("The io_uring backend needs Linux 6.0 or later; its synchronous cancel", probe)
     else null
   }
 }

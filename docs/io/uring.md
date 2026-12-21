@@ -83,11 +83,20 @@ worker spins on its completion queue while a read waits on a receive, as it does
 
 Multishot receives are turned off with `gears.io.uring.multishot=false`, or `GEARS_IO_URING_MULTISHOT=false`.
 
+## Settings
+
+`UringBackend` runs on one worker for each processor, or on as many as `GEARS_IO_URING_WORKERS` says. Each worker's
+ring has 256 submission entries and 2048 completion entries, which count against the locked memory limit (`ulimit -l`).
+A ring cannot be set up where `kernel.io_uring_disabled` is set, or a seccomp filter, as Docker's default one, refuses
+`io_uring_setup`.
+
 ## A ring that fails
 
 A ring that fails for good cancels each entry still in the kernel, waiting, before it is torn down, since tearing it
 down does not wait for a kernel worker still running an entry; its commands then fail, and the worker gives its poller
-up, which is fatal to the program, as for every pool backend.
+up, which is fatal to the program, as for every pool backend. An entry whose cancel the kernel does not confirm keeps
+its command, and what it staged, from being freed; a heap or native buffer is the kernel's own memory to write into,
+not a copy, so the kernel may still write into it after its op has failed.
 
 ## Tests
 

@@ -637,6 +637,35 @@ class UringSuite extends munit.FunSuite {
     }
   }
 
+  test("a write of a read-only buffer, empty when the op was made, stages the bytes it has once it is submitted") {
+    onPool(1) { io ?=>
+      val (r, w) = pipe()
+      val data = ByteBuffer.allocate(16)
+      data.put("staged".getBytes("UTF-8")).flip()
+      val view = data.asReadOnlyBuffer()
+      view.limit(0)
+      val write = ops.write(w, view)
+      val filler = new Array[Byte](4096)
+      var filled = 0L
+      var n = 0
+      while { n = unistd.write(w.fd, filler.asInstanceOf[ByteArray].at(0), 4096.toUSize).toInt; n > 0 } do filled += n
+      view.limit(data.limit())
+      val done = Future(Try(io.perform(write)))
+      while w.entriesOnRings == 0 && done.poll().isEmpty do AsyncOperations.sleep(1)
+      val sink = new Array[Byte](4096)
+      var drained = 0L
+      while drained < filled do {
+        val got = unistd.read(r.fd, sink.asInstanceOf[ByteArray].at(0), math.min(4096L, filled - drained).toUSize).toInt
+        if got > 0 then drained += got else AsyncOperations.sleep(1)
+      }
+      assert(done.await.isSuccess, done.await)
+      assertEquals(view.remaining(), 0)
+      assertEquals(rawRead(r), "staged")
+      close(r)
+      close(w)
+    }
+  }
+
   test("a pooled read waiting for a buffer is ended by a cancel, a time limit, or its handle's close") {
     onPool(2) { io ?=>
       val pool = UringBackend.pool(16, 1)

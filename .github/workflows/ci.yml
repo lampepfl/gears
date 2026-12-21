@@ -121,7 +121,8 @@ jobs:
     - name: Kernel
       run: uname -r; sysctl kernel.io_uring_disabled || true
     - name: Test
-      run: sbt 'ioUring/testFull; ioCapBenchNative/nativeLink'
+      # Shut the server down, so that the next step's sbt starts one with its own environment.
+      run: sbt 'ioUring/testFull; ioCapBenchNative/nativeLink; shutdown'
     - name: Test without multishot receives
       run: GEARS_IO_URING_MULTISHOT=false sbt 'ioUring/testFull'
   test-native:
