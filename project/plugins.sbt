@@ -5,7 +5,7 @@ addSbtPlugin("org.portable-scala" % "sbt-scala-native-crossproject" % "1.4.0")
 val scalaNativeNightly = sys.env.get("SCALA_NATIVE_NIGHTLY").contains("1")
 resolvers ++= (if (scalaNativeNightly) Seq(Resolver.sonatypeCentralSnapshots) else Nil)
 addSbtPlugin(
-  "org.scala-native" % "sbt-scala-native" % (if (scalaNativeNightly) "0.5.14-20261207-f155e33-SNAPSHOT" else "0.5.13")
+  "org.scala-native" % "sbt-scala-native" % (if (scalaNativeNightly) "0.5.14-20261207-f155e33-SNAPSHOT" else "0.5.14")
 )
 addSbtPlugin("org.scala-js" % "sbt-scalajs" % "1.23.0")
 addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.6.2")

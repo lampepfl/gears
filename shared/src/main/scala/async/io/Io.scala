@@ -2,6 +2,8 @@ package gears.async.io
 
 import _root_.gears.async.Async
 import _root_.gears.async.AsyncOperations
+import _root_.gears.async.CompletionGroup
+import _root_.gears.async.io.internal.Termination
 
 /** Extends `AsyncOperations` with capabilities to perform (`perform`) async operations (`Op`) defined by its backend's
   * (`backend`) interface.
@@ -79,7 +81,22 @@ object Io {
     *
     * An op that uses no handle, such as a timer, is not owned by any `Io`. It can be performed with one `Io` and later
     * with another, but not with two at the same time: the second fails with an `IllegalStateException`.
+    *
+    * If the process is told to end while the program runs (`SIGINT`, `SIGTERM`, or an exit call), the program is
+    * cancelled and the process ends once it has unwound. `run` does not return in that case. A program that has not
+    * unwound after 30 seconds is left behind; the environment variable `GEARS_TERMINATION_GRACE_MILLIS` sets another
+    * time.
     */
-  def run[T](using backend: Backend)(program: Io[backend.Interface] ?=> Async.Spawn ?=> T): T =
-    backend.run(program)
+  def run[T](using backend: Backend)(program: Io[backend.Interface] ?=> Async.Spawn ?=> T): T = {
+    // Cancelled if the process is told to end while the program runs (see `Termination`).
+    val group = CompletionGroup()
+    Termination.begun(group)
+    try
+      backend.run {
+        // The backend runs this as a future, so cancelling `group` cancels whatever the program is awaiting.
+        try Async.withNewCompletionGroup(group)(program)
+        finally Termination.unwound(group)
+      }
+    finally Termination.ended(group) // does not return if the process is ending
+  }
 }

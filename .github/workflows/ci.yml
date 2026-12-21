@@ -57,7 +57,7 @@ jobs:
         java-version: 21
     - uses: sbt/setup-sbt@v1
     - name: Test
-      run: sbt 'ioReference/test; ioTestkitJVM/test; ioReferenceDemos/compile; ioTestkitNative/compile; ioTestkitJS/compile'
+      run: sbt 'ioReference/test; ioTestkitJVM/test; ioReferenceDemos/test; ioTestkitNative/compile; ioTestkitJS/compile'
   # The pool backends (`io-poller`) on the JVM: the contracts and the pool's own tests over `NioPoolBackend`, and the
   # contracts over `NioBackend`, on the JDK's threads. The demos and the bench are compiled.
   test-io-poller-jvm:
@@ -76,7 +76,7 @@ jobs:
         java-version: 21
     - uses: sbt/setup-sbt@v1
     - name: Test
-      run: sbt 'ioPollerJVM/testFull; ioPollerDemosJVM/compile; ioCapBenchJVM/compile'
+      run: sbt 'ioPollerJVM/testFull; ioPollerDemosJVM/testFull; ioCapBenchJVM/compile'
   # The same on Scala Native, where the backend is over the system's event queue: epoll on Linux and kqueue on macOS,
   # each with the tests of its poller's own.
   test-io-poller-native:
@@ -100,7 +100,7 @@ jobs:
       if: runner.os == 'Linux'
       run: sudo apt-get install clang libstdc++-12-dev
     - name: Test
-      run: sbt 'ioPollerNative/testFull; ioPollerDemosNative/compile; ioCapBenchNative/compile'
+      run: sbt 'ioPollerNative/testFull; ioPollerDemosNative/testFull; ioCapBenchNative/compile'
   test-native:
     strategy:
       fail-fast: false
@@ -163,4 +163,4 @@ jobs:
           node-version: '26'
     - uses: sbt/setup-sbt@v1
     - name: Test
-      run: sbt 'ioPollerJS/testFull; ioPollerDemosJS/fastLinkJS; ioCapBenchJS/fastLinkJS'
+      run: sbt 'ioPollerJS/testFull; ioPollerDemosJS/testFull; ioCapBenchJS/fastLinkJS'

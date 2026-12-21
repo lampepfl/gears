@@ -2,6 +2,7 @@ package gears.async.io
 package node
 
 import gears.async.Async
+import gears.async.Future
 import gears.async.GearsCancellationException
 import gears.async.io.node.base.Deadlines
 import gears.async.io.node.base.NodeSource
@@ -23,6 +24,21 @@ private[node] final class NodeRun extends Io[NodeOps.type] {
 
   private[io] def performWithin(op: NodeOp, timeoutMillis: Long)(using Async): Unit =
     NodeLoop.perform(op, timeoutMillis, owner)
+
+  /** Gives Node's event loop a turn, so a computation that yields as it goes lets timers, I/O and signals be served.
+    * Throws a cancellation if the caller is cancelled before or during the turn.
+    */
+  override def `yield`()(using Async): Unit =
+    Future
+      .withResolver[Unit] { resolver =>
+        val turn = NodeGlobals.setImmediate(() => resolver.resolve(()))
+        resolver.onCancel { () =>
+          NodeGlobals.clearImmediate(turn)
+          resolver.rejectAsCancelled()
+        }
+      }
+      .link()
+      .await
 
   /** Closes all handles still open at the end of this run. */
   private[node] def end(): Unit = owner.closeAll()
