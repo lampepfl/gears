@@ -5,9 +5,10 @@ import gears.async.CompletionGroup
 /** Cancels the programs that are running (`Io.run`) when the process is told to end, and keeps the process until they
   * have unwound.
   *
-  * It is a shutdown hook, so it runs for `SIGINT`, `SIGTERM`, `SIGHUP` and `System.exit`. On the JVM that is the JVM's
-  * doing. On Scala Native the signals are heard by `TerminationSignals`, which ends the process as `System.exit` does;
-  * its hooks do not run when `main` throws (scala-native#5458).
+  * It is a shutdown hook, so it runs for `SIGINT`, `SIGTERM`, `SIGHUP` and `System.exit`, and takes no signal from the
+  * program. That is the JVM's doing, and Scala Native's from 0.5.14: before it, the thread a signal interrupted was
+  * stopped for good, a signal sent while the collector ran could be lost, and `SIGHUP` ran no hook (scala-native#5802,
+  * #5803).
   *
   * A program that has not unwound after `Grace` is left behind, with a message.
   */
@@ -21,8 +22,6 @@ private[io] object Termination {
 
   private val active = new java.util.HashSet[CompletionGroup]() // guarded by its own monitor
   private var terminating = false // guarded by `active`
-
-  TerminationSignals.listen()
 
   // Fails if the process is already ending: programs begun that late run as if there were no hook.
   try Runtime.getRuntime.addShutdownHook(new Thread(() => terminate(), "gears-termination"))
