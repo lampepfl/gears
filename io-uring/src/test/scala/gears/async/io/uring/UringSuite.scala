@@ -546,7 +546,7 @@ class UringSuite extends munit.FunSuite {
         accepting.await
         val (a, b) = (accepted.clear(), client.clear())
         val (reader, _) = performing(ops.read(a, ByteBuffer.allocate(16)))
-        until(s"a read of $a waiting")(a.parked != null)
+        until(s"a read of $a waiting")(a.parked != null || a.entriesOnRings > 0)
         close(a)
         val end = ByteBuffer.allocate(16)
         io.perform(ops.read(b, end), 5.seconds)
