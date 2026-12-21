@@ -54,6 +54,14 @@ private[uring] final class Ring(entries: Int, completions: Int) {
 
   @volatile private var closed = false
 
+  private var hooks: Ring.Hooks = Ring.NoHooks
+
+  // - a spin that finds nothing costs a credit, one that finds a completion gives them all back; with none left the
+  //   worker sleeps at once, but tries one spin in every `SpinProbe` sleeps, and a sleep shorter than a spin gives the
+  //   credit back too
+  private var spinCredit = Ring.SpinCredit
+  private var unspun = 0
+
   armWake()
 
   def wake(): Unit = {
@@ -67,14 +75,8 @@ private[uring] final class Ring(entries: Int, completions: Int) {
       }
   }
 
-  private var hooks: Ring.Hooks = Ring.NoHooks
-
   /** Its worker's hooks, given once, before the worker first waits. */
   def attach(worker: Ring.Hooks): Unit = hooks = worker
-
-  // - a spin that finds nothing costs a credit, one that finds a completion gives them all back; with none left the
-  //   worker sleeps at once, until a sleep shorter than a spin shows that one would have paid
-  private var spinCredit = Ring.SpinCredit
 
   private[uring] def spinsLeft: Int = spinCredit
 
@@ -85,13 +87,20 @@ private[uring] final class Ring(entries: Int, completions: Int) {
     var res = 0
     if signalled.get() || hooks.hasWork then res = submitPrepared()
     else {
-      val spins = spin && spinCredit > 0
+      val spins = spin && (spinCredit > 0 || unspun >= Ring.SpinProbe)
+      var whole = false
       val arrived = spins && {
         checkSubmitted(submitPrepared())
         val spinEnd = System.nanoTime() + Ring.SpinNanos
-        spinUntil(if deadline < 0 then spinEnd else math.min(deadline, spinEnd))
+        whole = deadline < 0 || deadline >= spinEnd
+        spinUntil(if whole then spinEnd else deadline)
       }
-      if spins then spinCredit = if arrived then Ring.SpinCredit else spinCredit - 1
+      if spins then {
+        unspun = 0
+        // - a spin a near deadline cut short says nothing of whether spinning pays
+        if arrived then spinCredit = Ring.SpinCredit
+        else if whole && spinCredit > 0 then spinCredit -= 1
+      } else if spin then unspun += 1
       if !arrived then {
         sleeping.set(true)
         // - a full queue can leave the eventfd's read unarmed: a wake would then go unseen, so the sleep is short
@@ -264,6 +273,8 @@ private[uring] object Ring {
   inline val SpinNanos = 20_000L
 
   inline val SpinCredit = 4
+
+  inline val SpinProbe = 16
 
   inline val UnarmedWaitNanos = 1_000_000L
 

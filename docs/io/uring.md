@@ -16,7 +16,8 @@ answers it goes to `finish`, which says whether it is done or is to be submitted
 submits what it prepared and waits for completions in one `io_uring_enter`. A worker with entries in the kernel
 submits first, then watches its completion queue for up to 20 µs (`Ring.SpinNanos`) before it sleeps, which saves the
 round trip of a sleep and a wake-up when a completion comes soon. Four spins in a row that find nothing, as a worker
-with only an idle accept or receive armed has, stop it spinning, until a sleep ends sooner than a spin would have.
+with only an idle accept armed, or a read waiting on an idle receive, has, stop it spinning; it spins again once a sleep
+ends sooner than a spin would have, or a spin it tries once in every 16 sleeps finds a completion.
 
 The kernel owns an entry's buffers from its submission until its completion has been reaped, or until a synchronous
 cancel (`IORING_REGISTER_SYNC_CANCEL`, Linux 6.0) has returned: a command claims its handle's work for as long, so that

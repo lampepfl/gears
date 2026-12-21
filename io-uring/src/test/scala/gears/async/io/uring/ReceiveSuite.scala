@@ -343,6 +343,35 @@ class ReceiveSuite extends munit.FunSuite {
     }
   }
 
+  receiving("a read into a mapped file's buffer takes what the receive got") {
+    onPool(1) { io ?=>
+      val (client, server) = connection()
+      arm(client, server)
+      send(client, "mapped")
+      until(s"the receive got it")(onItsWorker(receiverOf(server))(receiverOf(server).queued) == 1)
+      val file = java.nio.file.Files.createTempFile("gears-uring-mapped", ".bin")
+      val channel = java.nio.channels.FileChannel.open(
+        file,
+        java.nio.file.StandardOpenOption.READ,
+        java.nio.file.StandardOpenOption.WRITE
+      )
+      try {
+        val mapped = channel.map(java.nio.channels.FileChannel.MapMode.READ_WRITE, 0, 64)
+        mapped.limit(6)
+        io.perform(ops.read(server, mapped))
+        mapped.flip()
+        val got = new Array[Byte](mapped.remaining())
+        mapped.get(got)
+        assertEquals(new String(got, "UTF-8"), "mapped")
+      } finally {
+        channel.close()
+        java.nio.file.Files.deleteIfExists(file): Unit
+      }
+      io.perform(ops.close(client))
+      io.perform(ops.close(server))
+    }
+  }
+
   receiving("reads performed from other workers are performed on the receive's, in order") {
     onPool(4) { io ?=>
       val (client, server) = connection()
