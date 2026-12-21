@@ -69,7 +69,7 @@ sealed abstract class UringHandle(fd: Int, kind: String, owner: HandleOwner) ext
   private[uring] def closing(): Unit = {
     failWaiting()
     val r = receiver
-    if r != null then r.worker.endReceive(r)
+    if r != null then r.worker.receives.endReceive(r)
     val waiting = parked
     if waiting != null && waiting.leaveParking() then waiting.owner.nn.startTurn(waiting)
     rings.forEach { (ring, n) =>
@@ -124,7 +124,7 @@ final class ConnectionHandle private[uring] (
   // - a receive that is no longer armed claims no work, so a close may take the idle path, past `closing`
   override protected def beforeDescriptorCloses(): Unit = {
     val r = receiver
-    if r != null then r.worker.endReceive(r)
+    if r != null then r.worker.receives.endReceive(r)
   }
 }
 

@@ -369,12 +369,12 @@ private[uring] trait Receiving extends Command {
     moving = false
     stopAsked = false
     if r == null then {
-      if arms && handle.isInstanceOf[ConnectionHandle] then r = current.receiverFor(handle, null)
+      if arms && handle.isInstanceOf[ConnectionHandle] then r = current.receives.receiverFor(handle, null)
     } else if r.worker ne current then {
       if r.movable then {
-        val taken = current.receiverFor(handle, r)
+        val taken = current.receives.receiverFor(handle, r)
         if taken != null then r = taken
-      } else moving = r.waitsForBytes && current.takesReceives
+      } else moving = r.waitsForBytes && current.receives.takesReceives
     }
     if r == null then r = handle.receiver
     receiver = r
@@ -383,7 +383,7 @@ private[uring] trait Receiving extends Command {
 
   private def takeOver(): Boolean = {
     val r = receiver.nn
-    val taken = if r.movable then owner.nn.receiverFor(handle, r) else null
+    val taken = if r.movable then owner.nn.receives.receiverFor(handle, r) else null
     taken != null && {
       receiver = taken
       moving = false
@@ -414,9 +414,9 @@ private[uring] trait Receiving extends Command {
     else if r.hasQueued || !(r.idle || r.armed) then {
       if !waitForRoom() then restart()
       false
-    } else if arms && r.worker.arm(r) then waitOnReceiver(r)
+    } else if arms && r.worker.receives.arm(r) then waitOnReceiver(r)
     else if r.armed then {
-      r.worker.stopReceive(r)
+      r.worker.receives.stopReceive(r)
       r.worker.collectNow()
       if r.armed then waitOnReceiver(r)
       else {
@@ -439,13 +439,13 @@ private[uring] trait Receiving extends Command {
     waiting.set(Receiving.ToMove)
     handle.parked = this
     park()
-    r.worker.release(r)
+    r.worker.receives.release(r)
     if handle.isClosing && leaveParking() then restart()
     false
   }
 
   private def waitOnReceiver(r: Receiver): Boolean = {
-    r.worker.readsOnReceives.incrementAndGet()
+    r.worker.receives.readsOnReceives.incrementAndGet()
     waiting.set(Receiving.OnReceiver)
     handle.parked = this
     park()
@@ -462,7 +462,7 @@ private[uring] trait Receiving extends Command {
       case Receiving.Not => directLeave()
       case was           =>
         if handle.parked eq this then handle.parked = null
-        if was == Receiving.OnReceiver then owner.nn.readsOnReceives.decrementAndGet(): Unit
+        if was == Receiving.OnReceiver then owner.nn.receives.readsOnReceives.decrementAndGet(): Unit
         true
     }
 }

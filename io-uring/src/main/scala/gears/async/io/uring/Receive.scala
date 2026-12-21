@@ -3,12 +3,16 @@ package uring
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import scala.scalanative.libc.stdlib
 import scala.scalanative.libc.string
 import scala.scalanative.memory.PointerBuffer
 import scala.scalanative.posix.errno
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
+import scala.util.control.NonFatal
+
+import uring.*
 
 private[uring] object Receive {
 
@@ -205,4 +209,184 @@ private[uring] object Receiver {
   inline val Idle = 0
   inline val Waiting = 1
   inline val Holding = 2
+}
+
+// - its worker's alone, but `readsOnReceives`, which a read leaving its parking counts down from any thread, and
+//   `release` and `endReceive`, which go to the worker as ring tasks
+private[uring] final class Receives(worker: UringWorker, ring: Ring) {
+  private var buffers: BufferRing | Null = null
+  private var receivesOff = !Receive.enabled
+  private var nextReceive = Ring.ReceiveBase
+  private val armed = scala.collection.mutable.LongMap.empty[Receiver]
+  private val receivers = scala.collection.mutable.HashSet.empty[Receiver]
+  private[uring] val readsOnReceives = new AtomicInteger()
+
+  private[uring] def receiverCount: Int = receivers.size
+
+  private[uring] var stopsToRefuse = 0
+
+  private[uring] var cancelsToFail = 0
+
+  @volatile private[uring] var keptBuffers = false
+
+  private[uring] def freeBuffers: Int = {
+    val b = buffers
+    if b == null then Receive.Entries else b.free
+  }
+
+  private[uring] def takesReceives: Boolean = !(receivesOff || worker.givenUp || ring.isClosed)
+
+  private[uring] def receiverFor(h: UringHandle, from: Receiver | Null): Receiver | Null =
+    if !takesReceives then null
+    else {
+      if buffers == null then
+        try buffers = new BufferRing(ring, Receive.Entries)
+        catch case _: (IOException | OutOfMemoryError) => receivesOff = true
+      if buffers == null then null
+      else {
+        val r = new Receiver(worker, h, buffers.nn)
+        if !h.takeReceiver(from, r) then null
+        else {
+          receivers += r
+          if from != null then from.worker.receives.forget(from)
+          r
+        }
+      }
+    }
+
+  private def forget(r: Receiver): Unit = worker.runOnRing(() => receivers -= r)
+
+  // - an armed receive is work claimed on its handle, as a command in the kernel is: the descriptor closes once it ends
+  private[uring] def arm(r: Receiver): Boolean =
+    r.armed || r.idle && !r.handle.isClosing && !ring.isClosed && buffers.nn.free > 0 && claimed(r.handle) && {
+      val id = nextReceive
+      val sqe =
+        try ring.armReceive(r.handle.fd, Receive.Group, id)
+        catch {
+          case failure: Throwable =>
+            r.handle.releaseWork()
+            throw failure
+        }
+      if sqe == null then {
+        r.handle.releaseWork()
+        false
+      } else {
+        nextReceive += 1
+        r.armedAs(id, sqe.nn)
+        armed(id) = r
+        true
+      }
+    }
+
+  private def claimed(h: UringHandle): Boolean =
+    try {
+      h.claimWork()
+      true
+    } catch case _: IOException => false
+
+  private def disarmed(r: Receiver): Unit = {
+    armed -= r.id
+    r.disarmed()
+    r.handle.releaseWork()
+  }
+
+  // - one the ring has not submitted yet becomes a no-op: a cancel would not find it, and it would stay armed
+  // - a cancel that finds the receive running is refused: it is asked again at the next of its completions
+  private[uring] def stopReceive(r: Receiver): Unit =
+    if r.armed && !r.stopping && !ring.isClosed then
+      if ring.pending(r.sqe, r.id) then {
+        ring.nop(r.sqe)
+        disarmed(r)
+      } else if stopsToRefuse > 0 then stopsToRefuse -= 1
+      else {
+        val res = ring.cancelNow(r.id, wait = false)
+        if res == 0 || res == -errno.ENOENT then r.stopAsked()
+      }
+
+  /** Stops `r` for a read on another worker that waits to take it over, and wakes that read once it may. */
+  private[uring] def release(r: Receiver): Unit =
+    worker.runOnRing { () =>
+      stopReceive(r)
+      wakeParked(r)
+    }
+
+  private def wakeParked(r: Receiver): Unit = {
+    val h = r.handle
+    val waiting = h.parked
+    if waiting != null && (r.hasQueued || !r.armed || h.isClosing) && waiting.leaveParking() then
+      waiting.owner.nn.startTurn(waiting)
+  }
+
+  private[uring] def endReceive(r: Receiver): Unit =
+    worker.runOnRing { () =>
+      stopReceive(r)
+      r.drop()
+      if !r.armed then receivers -= r
+    }
+
+  private[uring] def received(id: Long, res: Int, flags: Int): Unit = {
+    val r = armed.getOrNull(id)
+    if r != null then {
+      val h = r.handle
+      if (flags & IORING_CQE_F_BUFFER) != 0 then {
+        val b = buffers.nn
+        b.taken()
+        val bid = flags >>> IORING_CQE_BUFFER_SHIFT
+        if h.isClosing || res <= 0 then b.recycle(bid) else r.add(bid, res)
+      }
+      if (flags & IORING_CQE_F_MORE) == 0 then disarmed(r)
+      r.completed(res)
+      if h.isClosing then {
+        stopReceive(r)
+        r.drop()
+        if !r.armed then receivers -= r
+      } else {
+        // - a read waiting on it waits for its stop if it does not arm receives, or waits to take it over
+        val stops = h.parked match {
+          case read: Receiving if read.waitsOnReceiver => read.wantsStop
+          case _                                       => r.queued >= Receive.MostQueued
+        }
+        if stops then stopReceive(r)
+      }
+      wakeParked(r)
+    }
+  }
+
+  /** The ring failed: every receive is cancelled, waiting, and lost; the reads waiting on them on other workers start
+    * again there, and those on this one are returned, for the worker to settle.
+    */
+  private[uring] def lose(): Array[Command] = {
+    val lost = new IOException("The io_uring worker's ring is gone")
+    var letGo = true
+    // - a snapshot: a disarm may close its handle, whose last act ends its receive here
+    val all = receivers.toArray
+    for r <- all do {
+      if r.armed then {
+        val res =
+          if cancelsToFail > 0 then {
+            cancelsToFail -= 1
+            -errno.EALREADY
+          } else ring.cancelNow(r.id, wait = true)
+        if res != 0 && res != -errno.ENOENT then letGo = false
+        try disarmed(r)
+        catch case NonFatal(e) => e.printStackTrace()
+      }
+      r.lose(lost)
+    }
+    receivers.clear()
+    armed.clear()
+    val b = buffers
+    buffers = null
+    receivesOff = true
+    // - a receive the kernel has not let go of may still write into them: they are kept, as `UringScheduler.kept` keeps
+    //   the commands' memory
+    if b != null then if letGo then b.close() else keptBuffers = true
+    val here = scala.collection.mutable.ArrayBuffer.empty[Command]
+    for r <- all do {
+      val waiting = r.handle.parked
+      if waiting != null && waiting.leaveParking() then
+        if waiting.owner eq worker then here += waiting else waiting.owner.nn.startTurn(waiting)
+    }
+    here.toArray
+  }
 }

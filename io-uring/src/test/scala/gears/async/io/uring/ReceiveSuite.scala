@@ -109,7 +109,9 @@ class ReceiveSuite extends munit.FunSuite {
   }
 
   private def state(r: Receiver)(using Async): String =
-    onItsWorker(r)(s"queued ${r.queued}, armed ${r.armed}, ended ${r.ended}, ${r.worker.freeBuffers} buffers free")
+    onItsWorker(r)(
+      s"queued ${r.queued}, armed ${r.armed}, ended ${r.ended}, ${r.worker.receives.freeBuffers} buffers free"
+    )
 
   private def onItsWorker[T](r: Receiver)(body: => T)(using Async): T = {
     val result = Future.Promise[T]()
@@ -241,9 +243,9 @@ class ReceiveSuite extends munit.FunSuite {
       val worker = r.worker
       send(client, bytes(20_000))
       until("the receive got some")(onItsWorker(r)(r.queued) > 0)
-      assert(worker.freeBuffers < Receive.Entries, "no buffer is held")
+      assert(worker.receives.freeBuffers < Receive.Entries, "no buffer is held")
       io.perform(ops.close(server))
-      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(worker.freeBuffers) == Receive.Entries)
+      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(worker.receives.freeBuffers) == Receive.Entries)
       val stillArmed = onItsWorker(r)(r.armed)
       assert(!stillArmed, "the receive is still armed")
       val (client2, server2) = connection()
@@ -275,7 +277,9 @@ class ReceiveSuite extends munit.FunSuite {
         io.perform(ops.close(client))
       }
       val worker = io.asInstanceOf[UringScheduler].workerOfThread(Thread.currentThread()).asInstanceOf[UringWorker]
-      until(s"every buffer is back: ${worker.freeBuffers} free")(worker.freeBuffers == Receive.Entries)
+      until(s"every buffer is back: ${worker.receives.freeBuffers} free")(
+        worker.receives.freeBuffers == Receive.Entries
+      )
     }
   }
 
@@ -312,7 +316,7 @@ class ReceiveSuite extends munit.FunSuite {
       val got = readFully(server, data.length, 8 * 1024)
       sending.await
       assert(got.sameElements(data), "the bytes differ")
-      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(r.worker.freeBuffers) == Receive.Entries)
+      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(r.worker.receives.freeBuffers) == Receive.Entries)
       io.perform(ops.close(client))
       io.perform(ops.close(server))
     }
@@ -326,7 +330,7 @@ class ReceiveSuite extends munit.FunSuite {
         send(client, bytes(Receive.MostQueued * Receive.Size))
       }
       val worker = receiverOf(holders.head._2).worker
-      until("the buffers are all held")(onItsWorker(receiverOf(holders.head._2))(worker.freeBuffers) == 0)
+      until("the buffers are all held")(onItsWorker(receiverOf(holders.head._2))(worker.receives.freeBuffers) == 0)
       val (client, server) = connection()
       val waiting = Future(read(server, 8))
       until(s"a read of $server in the ring")(server.entriesOnRings > 0)
@@ -337,7 +341,7 @@ class ReceiveSuite extends munit.FunSuite {
         io.perform(ops.close(c))
         io.perform(ops.close(s))
       }
-      until("every buffer is back")(onItsWorker(receiverOf(server))(worker.freeBuffers) == Receive.Entries)
+      until("every buffer is back")(onItsWorker(receiverOf(server))(worker.receives.freeBuffers) == Receive.Entries)
       io.perform(ops.close(client))
       io.perform(ops.close(server))
     }
@@ -440,8 +444,8 @@ class ReceiveSuite extends munit.FunSuite {
       assertEquals(read(server, 8), "last")
       assertEquals(read(server, 8), "")
       io.perform(ops.close(server))
-      until(s"the receive is gone: ${state(r)}")(onItsWorker(r)(worker.receiverCount) == 0)
-      assertEquals(onItsWorker(r)(worker.freeBuffers), Receive.Entries)
+      until(s"the receive is gone: ${state(r)}")(onItsWorker(r)(worker.receives.receiverCount) == 0)
+      assertEquals(onItsWorker(r)(worker.receives.freeBuffers), Receive.Entries)
     }
   }
 
@@ -454,8 +458,8 @@ class ReceiveSuite extends munit.FunSuite {
       send(client, bytes(2 * Receive.MostQueued * Receive.Size))
       until(s"the receive stopped: ${state(r)}")(onItsWorker(r)(!r.armed && r.queued >= Receive.MostQueued))
       io.perform(ops.close(server))
-      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(worker.freeBuffers) == Receive.Entries)
-      assertEquals(onItsWorker(r)(worker.receiverCount), 0)
+      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(worker.receives.freeBuffers) == Receive.Entries)
+      assertEquals(onItsWorker(r)(worker.receives.receiverCount), 0)
       io.perform(ops.close(client))
     }
   }
@@ -561,7 +565,7 @@ class ReceiveSuite extends munit.FunSuite {
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
       val waiting = onWorker(pool.worker(1))(read(server, 8))
       readWaits(server)
       waiting.cancel()
@@ -587,14 +591,14 @@ class ReceiveSuite extends munit.FunSuite {
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
       val waiting = onWorker(pool.worker(1))(read(server, 8))
       readWaits(server)
       val closed = Try(io.perform(ops.close(server), 2.seconds))
       assert(closed.isSuccess, s"the close did not complete: $closed")
       val failed = waiting.awaitResult
       assert(failed.failed.toOption.exists(_.isInstanceOf[ClosedChannelException]), failed)
-      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(r.worker.freeBuffers) == Receive.Entries)
+      until(s"every buffer is back: ${state(r)}")(onItsWorker(r)(r.worker.receives.freeBuffers) == Receive.Entries)
       io.perform(ops.close(client))
     }
   }
@@ -607,11 +611,11 @@ class ReceiveSuite extends munit.FunSuite {
         arm(client, server)
         val r = receiverOf(server)
         worker = r.worker
-        if refused then onItsWorker(r)(r.worker.cancelsToFail = 1)
+        if refused then onItsWorker(r)(r.worker.receives.cancelsToFail = 1)
         io.asInstanceOf[UringScheduler].failRing(new java.io.IOException("failed for the test"))
       })
       assert(outcome.isFailure, outcome)
-      assertEquals(worker.nn.keptBuffers, refused)
+      assertEquals(worker.nn.receives.keptBuffers, refused)
     }
 
   receiving("a pooled read waiting for its pool does not keep the receive past its cap") {
@@ -658,7 +662,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
       val sending = Future {
         var going = true
         while going do {
@@ -679,7 +683,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
       val waiting = Future {
         val b = ByteBuffer.allocate(64 * 1024)
         io.perform(ops.read(server, b))
