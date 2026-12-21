@@ -72,6 +72,12 @@ private[uring] final class Ring(entries: Int, completions: Int) {
   /** Its worker's hooks, given once, before the worker first waits. */
   def attach(worker: Ring.Hooks): Unit = hooks = worker
 
+  // - a spin that finds nothing costs a credit, one that finds a completion gives them all back; with none left the
+  //   worker sleeps at once, until a sleep shorter than a spin shows that one would have paid
+  private var spinCredit = Ring.SpinCredit
+
+  private[uring] def spinsLeft: Int = spinCredit
+
   // - `hasWork` is asked after `beforeSubmit`, which may resume futures: asked before, the worker could sleep with work
   def await(deadline: Long, spin: Boolean): Unit = {
     armWake()
@@ -79,11 +85,13 @@ private[uring] final class Ring(entries: Int, completions: Int) {
     var res = 0
     if signalled.get() || hooks.hasWork then res = submitPrepared()
     else {
-      val arrived = spin && {
+      val spins = spin && spinCredit > 0
+      val arrived = spins && {
         checkSubmitted(submitPrepared())
         val spinEnd = System.nanoTime() + Ring.SpinNanos
         spinUntil(if deadline < 0 then spinEnd else math.min(deadline, spinEnd))
       }
+      if spins then spinCredit = if arrived then Ring.SpinCredit else spinCredit - 1
       if !arrived then {
         sleeping.set(true)
         // - a full queue can leave the eventfd's read unarmed: a wake would then go unseen, so the sleep is short
@@ -95,6 +103,10 @@ private[uring] final class Ring(entries: Int, completions: Int) {
         if wait == 0 then {
           sleeping.set(false)
           if io_uring_sq_ready(ring).toInt > 0 then res = io_uring_submit(ring)
+        } else if spin && !spins then {
+          val slept = System.nanoTime()
+          res = io_uring_submit_and_wait(ring, wait)
+          if res != -Linux.ETIME && System.nanoTime() - slept < Ring.SpinNanos then spinCredit = Ring.SpinCredit
         } else res = io_uring_submit_and_wait(ring, wait)
       }
     }
@@ -250,6 +262,8 @@ private[uring] object Ring {
 
   // - ping-pong over a Unix socket: 13.7 µs without the spin, 7.4 µs with 20 µs (results/2026-11-16-backends)
   inline val SpinNanos = 20_000L
+
+  inline val SpinCredit = 4
 
   inline val UnarmedWaitNanos = 1_000_000L
 

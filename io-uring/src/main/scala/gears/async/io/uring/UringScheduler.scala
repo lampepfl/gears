@@ -227,6 +227,8 @@ final class UringWorker private[uring] (id: Int, owner: HandleOwner, ring: Ring,
 
   private[uring] def collectNow(): Unit = ring.collectNow(): Unit
 
+  private[uring] def spinsLeft: Int = ring.spinsLeft
+
   /** Stops `r` for a read on another worker that waits to take it over, and wakes that read once it may. */
   private[uring] def release(r: Receiver): Unit =
     runOnRing { () =>

@@ -666,6 +666,21 @@ class UringSuite extends munit.FunSuite {
     }
   }
 
+  test("a worker whose only entry is an idle accept stops spinning before its timers' sleeps") {
+    onPool(1) { io ?=>
+      val into = Slot[ListenerHandle]()
+      io.perform(ops.listen(IpSocketAddress(IpAddress.IPv4Loopback, 0), into))
+      val l = into.clear()
+      val accept = Future(Try(io.perform(ops.accept(l, Slot[ConnectionHandle]()))))
+      while l.entriesOnRings == 0 do AsyncOperations.sleep(1)
+      val worker = io.asInstanceOf[UringScheduler].worker(0)
+      for _ <- 1 to Ring.SpinCredit + 2 do AsyncOperations.sleep(2)
+      assertEquals(worker.spinsLeft, 0, "its spins found nothing, and it still spins")
+      close(l)
+      assert(accept.await.isFailure)
+    }
+  }
+
   test("a pooled read waiting for a buffer is ended by a cancel, a time limit, or its handle's close") {
     onPool(2) { io ?=>
       val pool = UringBackend.pool(16, 1)
