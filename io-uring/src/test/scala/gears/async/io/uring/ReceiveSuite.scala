@@ -93,10 +93,14 @@ class ReceiveSuite extends munit.FunSuite {
       server: ConnectionHandle
   )(using io: Io[UringOps.type], spawn: Async.Spawn) = {
     val waiting = Future(read(server, 8))
-    AsyncOperations.sleep(10)
+    readWaits(server)
     send(client, "!")
     assertEquals(waiting.await, "!")
   }
+
+  // - waiting on its receive, for a move, or for its pool, or in the ring when no receive could be armed
+  private def readWaits(h: ConnectionHandle)(using io: Io[UringOps.type], async: Async): Unit =
+    until(s"a read of $h waiting")(h.parked != null || h.entriesOnRings > 0)
 
   private def receiverOf(h: ConnectionHandle): Receiver = {
     val r = h.receiver
@@ -117,7 +121,7 @@ class ReceiveSuite extends munit.FunSuite {
     onPool(1) { io ?=>
       val (client, server) = connection()
       val first = Future(read(server, 64))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "hello")
       assertEquals(first.await, "hello")
       val armed = onItsWorker(receiverOf(server))(receiverOf(server).armed)
@@ -217,7 +221,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val waiting = Future(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       waiting.cancel()
       val cancelled = waiting.awaitResult
       assert(cancelled.failed.toOption.exists(_.isInstanceOf[CancellationException]), cancelled)
@@ -245,7 +249,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client2, server2) = connection()
       arm(client2, server2)
       val waiting = Future(read(server2, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server2)
       io.perform(ops.close(server2))
       val closed = waiting.awaitResult
       assert(closed.failed.toOption.exists(_.isInstanceOf[ClosedChannelException]), closed)
@@ -325,7 +329,7 @@ class ReceiveSuite extends munit.FunSuite {
       until("the buffers are all held")(onItsWorker(receiverOf(holders.head._2))(worker.freeBuffers) == 0)
       val (client, server) = connection()
       val waiting = Future(read(server, 8))
-      AsyncOperations.sleep(10)
+      until(s"a read of $server in the ring")(server.entriesOnRings > 0)
       send(client, "free")
       assertEquals(waiting.await, "free")
       for (c, s) <- holders do {
@@ -457,12 +461,14 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       val pool = io.asInstanceOf[UringScheduler]
       val first = onWorker(pool.worker(0))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "!")
       assertEquals(first.await, "!")
       assert(receiverOf(server).worker eq pool.worker(0), "the receive is not on the first worker")
       val second = onWorker(pool.worker(1))(read(server, 8))
-      AsyncOperations.sleep(10)
+      until("the receive moved to the second worker")(
+        server.receiver != null && (server.receiver.nn.worker eq pool.worker(1))
+      )
       send(client, "moved")
       assertEquals(second.await, "moved")
       val r = receiverOf(server)
@@ -479,7 +485,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       val pool = io.asInstanceOf[UringScheduler]
       val first = onWorker(pool.worker(0))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
@@ -522,20 +528,20 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       val pool = io.asInstanceOf[UringScheduler]
       val first = onWorker(pool.worker(0))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
       onItsWorker(r)(r.worker.stopsToRefuse = 1)
       val waiting = onWorker(pool.worker(1))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       waiting.cancel()
       val cancelled = waiting.awaitResult
       assert(cancelled.failed.toOption.exists(_.isInstanceOf[CancellationException]), cancelled)
       val timed = onWorker(pool.worker(1))(Try(io.perform(ops.read(server, ByteBuffer.allocate(8)), 20.millis))).await
       assert(timed.failed.toOption.exists(_.isInstanceOf[TimeoutException]), timed)
       val next = onWorker(pool.worker(1))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "after")
       assertEquals(next.await, "after")
       io.perform(ops.close(client))
@@ -548,13 +554,13 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       val pool = io.asInstanceOf[UringScheduler]
       val first = onWorker(pool.worker(0))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
       onItsWorker(r)(r.worker.stopsToRefuse = 1)
       val waiting = onWorker(pool.worker(1))(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       val closed = Try(io.perform(ops.close(server), 2.seconds))
       assert(closed.isSuccess, s"the close did not complete: $closed")
       val failed = waiting.awaitResult
@@ -594,7 +600,7 @@ class ReceiveSuite extends munit.FunSuite {
       until(s"the receive got it: ${state(r)}")(onItsWorker(r)(r.queued) == 1)
       val into = Slot[Received]()
       val waiting = Future(io.perform(ops.read(server, pool, into)))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       val data = bytes(4 * Receive.MostQueued * Receive.Size)
       for piece <- data.grouped(Receive.Size) do {
         send(client, piece)
@@ -631,7 +637,7 @@ class ReceiveSuite extends munit.FunSuite {
           AsyncOperations.sleep(2)
         }
       }
-      AsyncOperations.sleep(10)
+      until(s"the receive got some: ${state(r)}")(onItsWorker(r)(r.queued > 0))
       val closed = Try(io.perform(ops.close(server), 2.seconds))
       assert(closed.isSuccess, s"the close did not complete: $closed")
       io.perform(ops.close(client))
@@ -650,7 +656,7 @@ class ReceiveSuite extends munit.FunSuite {
         io.perform(ops.read(server, b))
         contents(b)
       }
-      AsyncOperations.sleep(10)
+      readWaits(server)
       send(client, "data")
       assertEquals(waiting.await, "data")
       until(s"the receive stopped: ${state(r)}")(onItsWorker(r)(!r.armed))
@@ -664,7 +670,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val waiting = Future(read(server, 8))
-      AsyncOperations.sleep(10)
+      readWaits(server)
       io.asInstanceOf[UringScheduler].failRing(new java.io.IOException("failed for the test"))
       val failed = waiting.awaitResult
       assert(failed.failed.toOption.exists(_.isInstanceOf[java.io.IOException]), failed)

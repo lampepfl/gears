@@ -57,6 +57,24 @@ class UringSuite extends munit.FunSuite {
     new String(bytes, "UTF-8")
   }
 
+  private def until(what: => String)(done: => Boolean)(using io: Io[UringOps.type], async: Async): Unit = {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    while !done do {
+      if System.nanoTime() > deadline then fail(s"not within 5 s: $what")
+      AsyncOperations.sleep(1)
+    }
+  }
+
+  private def inRing(h: UringHandle)(using io: Io[UringOps.type], async: Async): Unit =
+    until(s"an entry of $h in a ring")(h.entriesOnRings > 0)
+
+  // - ring tasks run in order: once this one has, those given to the worker before it have too
+  private def ringBarrier(worker: UringWorker)(using Async): Unit = {
+    val passed = Future.Promise[Unit]()
+    worker.runOnRing(() => passed.complete(Success(())))
+    passed.await
+  }
+
   private def performing(op: UringOp)(using io: Io[UringOps.type], spawn: Async.Spawn) = {
     val performed = new AtomicReference[Try[Unit] | Null](null)
     val future = Future {
@@ -190,7 +208,7 @@ class UringSuite extends munit.FunSuite {
         val w = writer.clear()
         val buf = ByteBuffer.allocate(16)
         val (reading, performed) = performing(ops.read(r, buf))
-        AsyncOperations.sleep(20)
+        inRing(r)
         reading.cancel()
         reading.awaitResult: Unit
         assert(performed.get().nn.failed.toOption.exists(_.isInstanceOf[CancellationException]), performed.get())
@@ -210,7 +228,7 @@ class UringSuite extends munit.FunSuite {
         val (r, w) = pipe()
         val buf = ByteBuffer.allocate(16)
         val (reader, performed) = performing(ops.read(r, buf))
-        AsyncOperations.sleep(5)
+        inRing(r)
         rawWrite(w, "data")
         reader.cancel()
         reader.awaitResult: Unit
@@ -239,11 +257,11 @@ class UringSuite extends munit.FunSuite {
         val first = command.performance
         buf.clear()
         val (second, performed) = performing(read)
-        AsyncOperations.sleep(5)
+        inRing(r)
         val foreign = new Thread(() => command.owner.nn.takeBack(command, first))
         foreign.start()
         foreign.join()
-        AsyncOperations.sleep(5)
+        ringBarrier(command.owner.nn)
         rawWrite(w, "more")
         second.awaitResult: Unit
         assertEquals(performed.get(), Success(()), "the later performance was taken back")
@@ -299,6 +317,7 @@ class UringSuite extends munit.FunSuite {
       assertEquals(fcntl.fcntl(r.fd, fcntl.F_SETFL, 0), 0)
       read = ReadInKernelWorker(r, buf)
       Future(performed.set(Try(io.perform(read.nn))))
+      inRing(r)
       AsyncOperations.sleep(50)
       io.asInstanceOf[UringScheduler].failRing(new java.io.IOException("failed for the test"))
       // - the ring is torn down, the read failed: bytes written now must stay in the pipe
@@ -348,7 +367,7 @@ class UringSuite extends munit.FunSuite {
       io.perform(ops.listen(IpSocketAddress(IpAddress.IPv4Loopback, 0), into))
       val l = into.clear()
       Future(Try(io.perform(ops.accept(l, Slot[ConnectionHandle]()))))
-      AsyncOperations.sleep(20)
+      inRing(l)
       Future(second.set(Try(io.perform(ops.accept(l, Slot[ConnectionHandle]())))))
       AsyncOperations.sleep(20)
       io.asInstanceOf[UringScheduler].failRing(new java.io.IOException("failed for the test"))
@@ -395,7 +414,7 @@ class UringSuite extends munit.FunSuite {
       val bufA = ByteBuffer.allocate(16)
       val readA = ops.read(ra, bufA).asInstanceOf[Command]
       val (reader, performed) = performing(readA)
-      AsyncOperations.sleep(20)
+      inRing(ra)
       assertEquals(readA.state, Command.Stage.Submitted)
       var other: (Future[Unit], UringReadable, UringWritable) | Null = null
       var rounds = 0
@@ -438,7 +457,7 @@ class UringSuite extends munit.FunSuite {
       val (r, w) = pipe()
       val buf = ByteBuffer.allocate(16)
       val (reader, performed) = performing(ops.read(r, buf))
-      AsyncOperations.sleep(20)
+      inRing(r)
       reader.cancel()
       reader.awaitResult: Unit
       assert(performed.get().nn.failed.toOption.exists(_.isInstanceOf[CancellationException]), performed.get())
@@ -473,7 +492,7 @@ class UringSuite extends munit.FunSuite {
         val l = into.clear()
         val address = ops.localAddress(l).asInstanceOf[IpSocketAddress]
         val accepts = List.fill(4)(performing(ops.accept(l, Slot[ConnectionHandle]())))
-        AsyncOperations.sleep(5)
+        inRing(l)
         close(l)
         val again = Slot[ListenerHandle]()
         io.perform(ops.listen(address, again))
@@ -527,7 +546,7 @@ class UringSuite extends munit.FunSuite {
         accepting.await
         val (a, b) = (accepted.clear(), client.clear())
         val (reader, _) = performing(ops.read(a, ByteBuffer.allocate(16)))
-        AsyncOperations.sleep(5)
+        until(s"a read of $a waiting")(a.parked != null)
         close(a)
         val end = ByteBuffer.allocate(16)
         io.perform(ops.read(b, end), 5.seconds)
