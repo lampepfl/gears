@@ -101,6 +101,30 @@ jobs:
       run: sudo apt-get install clang libstdc++-12-dev
     - name: Test
       run: sbt 'ioPollerNative/testFull; ioPollerDemosNative/compile; ioCapBenchNative/compile'
+  # The io_uring backend, on a Linux runner whose kernel has io_uring and whose liburing has the buffer rings (2.4 or
+  # later), with multishot receives on and then off.
+  test-io-uring:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+    - uses: coursier/cache-action@v6
+    - uses: actions/setup-java@v3
+      with:
+        distribution: temurin
+        java-version: 21
+    - uses: sbt/setup-sbt@v1
+    - name: Install scala-native dependencies and liburing
+      run: sudo apt-get update && sudo apt-get install -y clang libstdc++-12-dev liburing-dev
+    - name: Kernel
+      run: uname -r; sysctl kernel.io_uring_disabled || true
+    - name: Test
+      # Shut the server down, so that the next step's sbt starts one with its own environment.
+      run: sbt 'ioUring/testFull; ioCapBenchNative/nativeLink; shutdown'
+    - name: Test without multishot receives
+      run: GEARS_IO_URING_MULTISHOT=false sbt 'ioUring/testFull'
   test-native:
     strategy:
       fail-fast: false

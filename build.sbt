@@ -262,6 +262,50 @@ lazy val ioPoller =
     )
     .dependsOn(root, ioTestkit % Test)
 
+// The io_uring backend (Linux 6.0 or later, Scala Native) on io-poller's pool, through liburing, whose `static inline`
+// helpers, and a synchronous cancel, are in a C shim among its native resources. Every program that links it needs
+// liburing.
+lazy val ioUring =
+  (project in file("io-uring"))
+    .enablePlugins(ScalaNativePlugin)
+    .settings(
+      name := "gears-io-uring",
+      publish / skip := false,
+      versionScheme := Some("early-semver"),
+      scalacOptions += "-release:21",
+      libraryDependencies += munit % Test,
+      testFrameworks += MUnitFramework,
+      nativeConfig ~= { _.withMultithreading(true) },
+      // As ioPoller's native tests: unbuffered, and a failure's stack trace, which MUnit 1.3.6's Native reporter omits.
+      Test / fork := false,
+      Test / logBuffered := false,
+      Test / logLevel := Level.Info,
+      Test / testOptions += Tests.Argument(MUnitFramework, "--logger=sbt", "--log=info", "-F"),
+      Test / testListeners += {
+        val log = streams.value.log
+        new TestReportListener {
+          private def printFailure(failure: Throwable): Unit = {
+            val trace = new java.io.StringWriter()
+            failure.printStackTrace(new java.io.PrintWriter(trace))
+            log.error(trace.toString)
+          }
+
+          override def startGroup(name: String): Unit = ()
+
+          override def testEvent(event: TestEvent): Unit =
+            event.detail.foreach { result =>
+              if (result.status() == sbt.testing.Status.Failure || result.status() == sbt.testing.Status.Error)
+                if (result.throwable().isDefined) printFailure(result.throwable().get)
+            }
+
+          override def endGroup(name: String, failure: Throwable): Unit = printFailure(failure)
+
+          override def endGroup(name: String, result: sbt.protocol.testing.TestResult): Unit = ()
+        }
+      }
+    )
+    .dependsOn(ioPoller.native, ioTestkit.native % Test)
+
 // The backends' demo applications: the testkit's gears demos over them, as `ioPollerDemosJVM/run <command>` and
 // `ioPollerDemosNative/run <command>`. The Node.js one is linked with `ioPollerDemosJS/fastLinkJS` and run as
 // `node <linked>/main.js <command>`, since Scala.js's `run` passes a program no arguments.
@@ -313,3 +357,4 @@ lazy val ioCapBench =
       nativeConfig ~= { _.withMultithreading(true).withMode(scala.scalanative.build.Mode.releaseFast) }
     )
     .dependsOn(ioPoller)
+    .nativeConfigure(_.dependsOn(ioUring))
