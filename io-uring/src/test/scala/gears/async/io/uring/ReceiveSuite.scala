@@ -26,7 +26,7 @@ class ReceiveSuite extends munit.FunSuite {
     }
 
   private def onPool[T](workers: Int)(program: Io[UringOps.type] ?=> Async.Spawn ?=> T): T =
-    UringBackend.runOn(workers)(program)
+    UringBackend.runOn(workers, gears.async.io.shareable.Starvation.printWarning)(program)
 
   private def connection()(using io: Io[UringOps.type], spawn: Async.Spawn): (ConnectionHandle, ConnectionHandle) = {
     val listener = Slot[ListenerHandle]()
@@ -565,7 +565,7 @@ class ReceiveSuite extends munit.FunSuite {
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.faults = Receives.Faults(stopsToRefuse = 1))
       val waiting = onWorker(pool.worker(1))(read(server, 8))
       readWaits(server)
       waiting.cancel()
@@ -591,7 +591,7 @@ class ReceiveSuite extends munit.FunSuite {
       send(client, "!")
       assertEquals(first.await, "!")
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.faults = Receives.Faults(stopsToRefuse = 1))
       val waiting = onWorker(pool.worker(1))(read(server, 8))
       readWaits(server)
       val closed = Try(io.perform(ops.close(server), 2.seconds))
@@ -611,7 +611,7 @@ class ReceiveSuite extends munit.FunSuite {
         arm(client, server)
         val r = receiverOf(server)
         worker = r.worker
-        if refused then onItsWorker(r)(r.worker.receives.cancelsToFail = 1)
+        if refused then onItsWorker(r)(r.worker.receives.faults = Receives.Faults(cancelsToFail = 1))
         io.asInstanceOf[UringScheduler].failRing(new java.io.IOException("failed for the test"))
       })
       assert(outcome.isFailure, outcome)
@@ -662,7 +662,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.faults = Receives.Faults(stopsToRefuse = 1))
       val sending = Future {
         var going = true
         while going do {
@@ -683,7 +683,7 @@ class ReceiveSuite extends munit.FunSuite {
       val (client, server) = connection()
       arm(client, server)
       val r = receiverOf(server)
-      onItsWorker(r)(r.worker.receives.stopsToRefuse = 1)
+      onItsWorker(r)(r.worker.receives.faults = Receives.Faults(stopsToRefuse = 1))
       val waiting = Future {
         val b = ByteBuffer.allocate(64 * 1024)
         io.perform(ops.read(server, b))

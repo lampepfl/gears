@@ -51,9 +51,10 @@ let go of the handle's work, which completes the close.
 
 ## Pooled reads
 
-A pooled read of a socket waits for readiness holding no buffer, and takes one as it reads while the pool has more
-than half free: idle connections hold at most half the pool between them. A read that finds no buffer free waits for
-one (`NativePool.park`), and every release starts the waiting reads again on their workers.
+A pooled read of a socket goes to the kernel with a buffer of the pool while more than half of the pool is free;
+otherwise, and after a read that found nothing, it waits for readiness holding none and takes a buffer once it can
+read: idle connections hold at most half the pool between them. A read that finds no buffer free waits for one
+(`NativePool.park`), and every release starts the waiting reads again on their workers.
 
 ## Receiving on a connection
 
@@ -114,5 +115,5 @@ or stopped with buffers unread, the end of the stream, a stopped receive holding
 for its pool not keeping it past its cap, a worker with no buffer free, reads performed from other workers, in order, an
 idle receive moving to the worker of the read, an armed one taken over by a read on another worker, with bytes arriving
 as it moves, and that read cancelled, out of time or closed, a stop the kernel refused asked again, a failing ring, and
-buffers kept at teardown while a receive may hold them. The suite is also run by hand with receives turned off, with
-`GEARS_IO_URING_MULTISHOT=false`, which `ReceiveSuite` skips.
+buffers kept at teardown while a receive may hold them. CI runs the suites a second time with receives turned off,
+with `GEARS_IO_URING_MULTISHOT=false`, which `ReceiveSuite` skips.

@@ -24,7 +24,7 @@ class UringSuite extends munit.FunSuite {
   override def munitTimeout: Duration = 60.seconds
 
   private def onPool[T](workers: Int)(program: Io[UringOps.type] ?=> Async.Spawn ?=> T): T =
-    UringBackend.runOn(workers)(program)
+    UringBackend.runOn(workers, gears.async.io.shareable.Starvation.printWarning)(program)
 
   private def ops = UringOps
 

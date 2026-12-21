@@ -40,7 +40,7 @@ object UringBackend extends Backend {
   private[io] def run[T](program: Io[Interface] ?=> Async.Spawn ?=> T): T =
     runOn(defaultWorkers, Starvation.printWarning)(program)
 
-  private[io] def runOn[T](workers: Int, onStarvation: Starvation.Handler = Starvation.printWarning)(
+  private[io] def runOn[T](workers: Int, onStarvation: Starvation.Handler)(
       program: Io[Interface] ?=> Async.Spawn ?=> T
   ): T = {
     gears.async.io.posix.FileLimit.raised: Unit
@@ -48,7 +48,7 @@ object UringBackend extends Backend {
   }
 
   /** `GEARS_IO_URING_WORKERS`, or one for each processor. */
-  def defaultWorkers: Int =
+  private def defaultWorkers: Int =
     sys.env
       .get("GEARS_IO_URING_WORKERS")
       .flatMap(_.toIntOption)

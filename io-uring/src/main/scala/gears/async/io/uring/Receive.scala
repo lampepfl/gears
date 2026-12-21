@@ -223,9 +223,8 @@ private[uring] final class Receives(worker: UringWorker, ring: Ring) {
 
   private[uring] def receiverCount: Int = receivers.size
 
-  private[uring] var stopsToRefuse = 0
-
-  private[uring] var cancelsToFail = 0
+  // - set by tests, for refusals the kernel cannot be made to give at will
+  private[uring] var faults: Receives.Faults | Null = null
 
   @volatile private[uring] var keptBuffers = false
 
@@ -297,7 +296,7 @@ private[uring] final class Receives(worker: UringWorker, ring: Ring) {
       if ring.pending(r.sqe, r.id) then {
         ring.nop(r.sqe)
         disarmed(r)
-      } else if stopsToRefuse > 0 then stopsToRefuse -= 1
+      } else if faults != null && faults.nn.refuseStop() then ()
       else {
         val res = ring.cancelNow(r.id, wait = false)
         if res == 0 || res == -errno.ENOENT then r.stopAsked()
@@ -363,10 +362,7 @@ private[uring] final class Receives(worker: UringWorker, ring: Ring) {
     for r <- all do {
       if r.armed then {
         val res =
-          if cancelsToFail > 0 then {
-            cancelsToFail -= 1
-            -errno.EALREADY
-          } else ring.cancelNow(r.id, wait = true)
+          if faults != null && faults.nn.failCancel() then -errno.EALREADY else ring.cancelNow(r.id, wait = true)
         if res != 0 && res != -errno.ENOENT then letGo = false
         try disarmed(r)
         catch case NonFatal(e) => e.printStackTrace()
@@ -388,5 +384,12 @@ private[uring] final class Receives(worker: UringWorker, ring: Ring) {
         if waiting.owner eq worker then here += waiting else waiting.owner.nn.startTurn(waiting)
     }
     here.toArray
+  }
+}
+
+private[uring] object Receives {
+  final class Faults(var stopsToRefuse: Int = 0, var cancelsToFail: Int = 0) {
+    def refuseStop(): Boolean = stopsToRefuse > 0 && { stopsToRefuse -= 1; true }
+    def failCancel(): Boolean = cancelsToFail > 0 && { cancelsToFail -= 1; true }
   }
 }

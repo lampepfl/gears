@@ -10,7 +10,9 @@ import gears.io.testkit.SimpleIOResolveChecks
 /** Runs a suite's programs on a pool of `count` workers. */
 trait OnWorkers(count: Int) extends ContractSuite {
   override protected def running[T](body: Io[backend.Interface] ?=> Async.Spawn ?=> T): T =
-    UringBackend.runOn(count)(io ?=> body(using io.asInstanceOf[Io[backend.Interface]]))
+    UringBackend.runOn(count, gears.async.io.shareable.Starvation.printWarning)(io ?=>
+      body(using io.asInstanceOf[Io[backend.Interface]])
+    )
 }
 
 class UringContractSuite extends OpsContract {

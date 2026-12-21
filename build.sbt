@@ -275,7 +275,34 @@ lazy val ioUring =
       scalacOptions += "-release:21",
       libraryDependencies += munit % Test,
       testFrameworks += MUnitFramework,
-      nativeConfig ~= { _.withMultithreading(true) }
+      nativeConfig ~= { _.withMultithreading(true) },
+      // As ioPoller's native tests: unbuffered, and a failure's stack trace, which MUnit 1.3.6's Native reporter omits.
+      Test / fork := false,
+      Test / logBuffered := false,
+      Test / logLevel := Level.Info,
+      Test / testOptions += Tests.Argument(MUnitFramework, "--logger=sbt", "--log=info", "-F"),
+      Test / testListeners += {
+        val log = streams.value.log
+        new TestReportListener {
+          private def printFailure(failure: Throwable): Unit = {
+            val trace = new java.io.StringWriter()
+            failure.printStackTrace(new java.io.PrintWriter(trace))
+            log.error(trace.toString)
+          }
+
+          override def startGroup(name: String): Unit = ()
+
+          override def testEvent(event: TestEvent): Unit =
+            event.detail.foreach { result =>
+              if (result.status() == sbt.testing.Status.Failure || result.status() == sbt.testing.Status.Error)
+                if (result.throwable().isDefined) printFailure(result.throwable().get)
+            }
+
+          override def endGroup(name: String, failure: Throwable): Unit = printFailure(failure)
+
+          override def endGroup(name: String, result: sbt.protocol.testing.TestResult): Unit = ()
+        }
+      }
     )
     .dependsOn(ioPoller.native, ioTestkit.native % Test)
 
