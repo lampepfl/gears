@@ -4,7 +4,6 @@ package uring
 import gears.async.Async
 import gears.async.AsyncOperations
 import gears.async.Future
-import gears.async.io.posix.NativeBuffer
 
 import java.nio.ByteBuffer
 import java.nio.channels.ClosedChannelException
@@ -283,7 +282,7 @@ class UringSuite extends munit.FunSuite {
       import uring.*
       import uringStructOps.*
       val b = staging.begin()(0)
-      io_uring_prep_read(sqe, fd, NativeBuffer.atPosition(b), b.remaining().toUInt, Results.currentPosition)
+      io_uring_prep_read(sqe, fd, Memory.at(b), b.remaining().toUInt, Results.currentPosition)
       val IoSqeAsync = 1 << 4
       sqe.flags = IoSqeAsync.toUByte
     }

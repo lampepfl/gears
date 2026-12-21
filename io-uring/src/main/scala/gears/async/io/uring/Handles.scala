@@ -5,6 +5,7 @@ import gears.async.io.posix.PosixKernelHandle
 import gears.async.io.posix.PosixListener
 import gears.async.io.posix.PosixSocket
 import gears.async.io.posix.PosixSocketOpener
+import gears.async.io.posix.PosixSocketOptions
 import gears.async.io.posix.UnixBinding
 import gears.async.io.shareable.BaseReadableHandle
 import gears.async.io.shareable.BaseWritableHandle
@@ -205,9 +206,17 @@ private[uring] object UringSockets extends PosixSocketOpener {
     new ListenerHandle(fd, kind, ipv6, accepting, bound, owner)
   }
 
-  /** The connection `fd`, accepted on `listener` non-blocking, opened in `listener`'s run. */
+  /** The connection `fd`, accepted on `listener` close-on-exec and non-blocking, with the options it gives, opened in
+    * `listener`'s run.
+    */
   def accepted(listener: ListenerHandle, fd: Int): ConnectionHandle = {
-    val connection = adopt(listener, fd)
+    // - as PosixSocketOpener.accept: a connection reset at once refuses options, and is delivered all the same
+    try
+      for p <- SocketOption.accepted(listener.accepting, listener.kind) do
+        PosixSocketOptions.set(fd, listener.ipv6, p.opt, p.value)
+    catch case _: java.io.IOException => ()
+    val kind = if listener.kind.unix then SocketOption.Kind.UnixConnection else SocketOption.Kind.Connection
+    val connection = handleOf(fd)(new ConnectionHandle(fd, kind, listener.ipv6, listener.owner))
     connection.open()
     connection
   }

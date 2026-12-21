@@ -248,7 +248,7 @@ private[uring] trait OneShot extends Command {
 }
 
 private[uring] final class Staging(bufs: Array[ByteBuffer], copyIn: Boolean, copyOut: Boolean) {
-  private val direct = NativeBuffer.allAddressable(bufs)
+  private val direct = Memory.allAddressable(bufs)
   private val stands = if direct then bufs else new Array[ByteBuffer](bufs.length)
   private var zone: Zone | Null = null
 
@@ -259,7 +259,7 @@ private[uring] final class Staging(bufs: Array[ByteBuffer], copyIn: Boolean, cop
       while i < bufs.length do {
         val b = bufs(i)
         stands(i) =
-          if NativeBuffer.addressable(b) then b
+          if Memory.addressable(b) then b
           else {
             if zone == null then zone = Zone.open()
             NativeBuffer.standIn(b, NativeBuffer.stagingMemory(b.remaining())(using zone.nn), copyIn)
@@ -301,7 +301,7 @@ private[uring] final class MessageHeader(buffers: Int, named: Boolean) {
   def vectors: Ptr[uio.iovec] = vectorStorage.asInstanceOf[ByteArray].at(0).asInstanceOf[Ptr[uio.iovec]]
   def capacity: Int = name.length
 
-  def fill(bufs: Array[ByteBuffer]): Int = NonBlocking.fill(vectors, bufs)
+  def fill(bufs: Array[ByteBuffer]): Int = Memory.fill(vectors, bufs)
 
   def set(count: Int, nameLength: Int): Unit = {
     val m = msg
@@ -478,7 +478,7 @@ private[uring] final class ReadIntoBuffer(val handle: UringHandle, buf: ByteBuff
 
   protected def prepare(sqe: Ptr[io_uring_sqe]): Unit = {
     val b = staging.begin()(0)
-    io_uring_prep_read(sqe, fd, NativeBuffer.atPosition(b), b.remaining().toUInt, Results.currentPosition)
+    io_uring_prep_read(sqe, fd, Memory.at(b), b.remaining().toUInt, Results.currentPosition)
   }
 
   override private[uring] def arms: Boolean = Receive.enabled && buf.remaining() <= Receive.LargestRead
@@ -487,7 +487,7 @@ private[uring] final class ReadIntoBuffer(val handle: UringHandle, buf: ByteBuff
     true
   }
   protected def atEnd(): Boolean = true
-  protected def directAtOnce(): Boolean = !NonBlocking.read(fd, buf).isBlocked
+  protected def directAtOnce(): Boolean = Memory.read(fd, buf)
 }
 
 private[uring] final class ReadIntoBuffers(val handle: UringHandle, bufs: Array[ByteBuffer])
@@ -515,7 +515,7 @@ private[uring] final class ReadIntoBuffers(val handle: UringHandle, bufs: Array[
     true
   }
   protected def atEnd(): Boolean = true
-  protected def directAtOnce(): Boolean = !NonBlocking.readv(fd, bufs).isBlocked
+  protected def directAtOnce(): Boolean = Memory.readv(fd, bufs)
 }
 
 private[uring] final class WriteFromBuffer(val handle: UringHandle, buf: ByteBuffer)
@@ -527,10 +527,10 @@ private[uring] final class WriteFromBuffer(val handle: UringHandle, buf: ByteBuf
 
   protected def prepare(sqe: Ptr[io_uring_sqe]): Unit = {
     val b = staging.begin()(0)
-    io_uring_prep_write(sqe, fd, NativeBuffer.atPosition(b), b.remaining().toUInt, Results.currentPosition)
+    io_uring_prep_write(sqe, fd, Memory.at(b), b.remaining().toUInt, Results.currentPosition)
   }
 
-  override def tryAtOnce(): Boolean = !NonBlocking.write(fd, buf).isBlocked
+  override def tryAtOnce(): Boolean = Memory.write(fd, buf)
 }
 
 private[uring] final class WriteFromBuffers(val handle: UringHandle, bufs: Array[ByteBuffer])
@@ -547,7 +547,7 @@ private[uring] final class WriteFromBuffers(val handle: UringHandle, bufs: Array
     io_uring_prep_writev(sqe, fd, header.vectors.asInstanceOf[Ptr[iovec]], count.toUInt, Results.currentPosition)
   }
 
-  override def tryAtOnce(): Boolean = !NonBlocking.writev(fd, bufs).isBlocked
+  override def tryAtOnce(): Boolean = Memory.writev(fd, bufs)
 }
 
 // - a read waiting on a socket holds no buffer: it waits for readiness, and takes one as it reads, while the pool has
@@ -920,7 +920,7 @@ private[uring] final class PositionalRead(val handle: FileHandle, buf: ByteBuffe
 
   protected def prepare(sqe: Ptr[io_uring_sqe]): Unit = {
     val b = staging.begin()(0)
-    io_uring_prep_read(sqe, fd, NativeBuffer.atPosition(b), b.remaining().toUInt, offset.toULong)
+    io_uring_prep_read(sqe, fd, Memory.at(b), b.remaining().toUInt, offset.toULong)
   }
 }
 
@@ -933,7 +933,7 @@ private[uring] final class PositionalWrite(val handle: FileHandle, buf: ByteBuff
 
   protected def prepare(sqe: Ptr[io_uring_sqe]): Unit = {
     val b = staging.begin()(0)
-    io_uring_prep_write(sqe, fd, NativeBuffer.atPosition(b), b.remaining().toUInt, offset.toULong)
+    io_uring_prep_write(sqe, fd, Memory.at(b), b.remaining().toUInt, offset.toULong)
   }
 }
 

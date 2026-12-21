@@ -1,8 +1,6 @@
 package gears.async.io
 package uring
 
-import gears.async.io.posix.NativeBuffer
-
 import java.io.IOException
 import java.nio.ByteBuffer
 import scala.scalanative.libc.stdlib
@@ -172,7 +170,7 @@ private[uring] final class Receiver(val worker: UringWorker, val handle: UringHa
       val bid = bids(head)
       val left = lengths(head) - taken
       val n = math.min(into.remaining(), left)
-      string.memcpy(NativeBuffer.atPosition(into), buffers.address(bid) + taken, n.toCSize): Unit
+      string.memcpy(Memory.at(into), buffers.address(bid) + taken, n.toCSize): Unit
       into.position(into.position() + n)
       if n == left then {
         head = (head + 1) % bids.length

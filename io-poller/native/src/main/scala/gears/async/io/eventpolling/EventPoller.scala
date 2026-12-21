@@ -1,7 +1,6 @@
 package gears.async.io.eventpolling
 
 import gears.async.io.shareable.PoolSource
-import gears.async.io.shareable.SpinGuardedHeap
 import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.io.IOException
@@ -13,7 +12,7 @@ import java.io.IOException
   * blocking, wake-ups, and permanent poll failure handling. Concrete subclasses supply OS-specific queue operations:
   * `watch`, `lookNow`, `lookBeforeWaiting`, `waitFor`, `report`, `trigger`, and `closeQueue`.
   */
-trait EventPoller extends PoolSource, SpinGuardedHeap {
+trait EventPoller extends PoolSource {
 
   /** Timer type including all native event-polling operations. */
   type Timer >: EventPollingOp <: TimerOp
@@ -63,6 +62,23 @@ trait EventPoller extends PoolSource, SpinGuardedHeap {
 
   /** Closes the event queue and any auxiliary wake-up descriptors. */
   protected def closeQueue(): Unit
+
+  // ---- the worker's heap of timers
+
+  /** Spin-lock flag guarding this worker's timer heap (see `BinaryTimerHeap.claimHeap`). */
+  private val heapClaimed = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** Acquires `heapClaimed` with a single CAS; under rare contention (almost all accesses are from the worker thread),
+    * spins briefly for short critical sections before yielding between retries.
+    */
+  protected final def claimHeap(): Unit =
+    if !heapClaimed.compareAndSet(false, true) then
+      var tries = 0
+      while !heapClaimed.compareAndSet(false, true) do
+        tries += 1
+        if tries < 64 then Thread.onSpinWait() else Thread.`yield`()
+
+  protected final def releaseHeap(): Unit = heapClaimed.set(false)
 
   // ---- the handles listened for
 
