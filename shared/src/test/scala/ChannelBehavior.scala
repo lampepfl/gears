@@ -317,7 +317,8 @@ class ChannelBehavior extends munit.FunSuite {
 
       a.close()
       b.close()
-      assert(Async.race(a.readSource, b.readSource).awaitResult.isLeft)
+      val first = Async.race(a.readSource, b.readSource).awaitResult
+      assert(first.isLeft)
   }
 
   test("ChannelMultiplexer multiplexes - all subscribers read the same stream") {

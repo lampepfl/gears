@@ -31,7 +31,8 @@ class AwaitLockBehavior extends munit.FunSuite:
         source.listening.await()
         val wait = source.listener.get().nn
         val lock = wait.lock.nn
-        assert(lock.acquire(), s"a wait that nothing had come in for was not to be had, in round $round")
+        val acquired = lock.acquire()
+        assert(acquired, s"a wait that nothing had come in for was not to be had, in round $round")
         wait.complete(1, source)
         future.cancel() // before the future has gone on, if this thread is the quicker, which it mostly is
         val asked = new CountDownLatch(1)
@@ -42,8 +43,9 @@ class AwaitLockBehavior extends munit.FunSuite:
         )
         asking.setDaemon(true)
         asking.start()
+        val answered = asked.await(10, TimeUnit.SECONDS)
         assert(
-          asked.await(10, TimeUnit.SECONDS),
+          answered,
           s"whoever asked next for a wait that was done was held, in round $round"
         )
         assertEquals(had.get(), java.lang.Boolean.FALSE, s"round $round")

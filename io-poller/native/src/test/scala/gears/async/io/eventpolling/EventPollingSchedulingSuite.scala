@@ -360,7 +360,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
           started.countDown()
           Thread.currentThread()
         }
-        assert(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "the spawned future never ran")
+        val ran = started.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        assert(ran, "the spawned future never ran")
         val ranOn = spawned.await // May resume on another worker, outside the monitor held by munit's assert.
         assert(ranOn ne blocked)
       }
@@ -374,7 +375,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
         val blocked = Thread.currentThread()
         val first = new java.util.concurrent.CountDownLatch(1)
         Future(first.countDown())
-        assert(first.await(5, java.util.concurrent.TimeUnit.SECONDS), "the first future never ran")
+        val firstRan = first.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        assert(firstRan, "the first future never ran")
         // Reported by now, and still on the same turn: what is spawned here is behind a worker known to be kept.
         val later = new java.util.concurrent.CountDownLatch(2)
         val threads = java.util.concurrent.ConcurrentHashMap.newKeySet[Thread]()
@@ -383,7 +385,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
             threads.add(Thread.currentThread()): Unit
             later.countDown()
           }
-        assert(later.await(5, java.util.concurrent.TimeUnit.SECONDS), "the later futures never ran")
+        val laterRan = later.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        assert(laterRan, "the later futures never ran")
         assert(!threads.contains(blocked))
       }
     }
@@ -395,7 +398,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
       onPool(1, handler) {
         val started = new java.util.concurrent.CountDownLatch(1)
         val spawned = Future(started.countDown())
-        assert(!started.await(400, java.util.concurrent.TimeUnit.MILLISECONDS), "ran while its only worker was blocked")
+        val ran = started.await(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assert(!ran, "ran while its only worker was blocked")
         spawned.await
       }
     }
@@ -622,7 +626,8 @@ class EventPollingSchedulingSuite extends munit.FunSuite {
       val cancelled = Future(io.perform(sleeper))
       io.perform(io.ops.timer(50))
       cancelled.cancel()
-      assert(cancelled.awaitResult.isFailure)
+      val outcome = cancelled.awaitResult
+      assert(outcome.isFailure)
       assertEquals(returned.get(), 2, "the cancel returned before the body had")
       io.perform(io.ops.timer(1)) // and the worker is as it was
     }

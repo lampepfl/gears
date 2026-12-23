@@ -22,7 +22,8 @@ class TimerBehavior extends munit.FunSuite {
     Async.fromSync:
       val timer = Timer(1.second)
       Future { timer.run() }
-      assert(timer.src.awaitResult == timer.TimerEvent.Tick)
+      val event = timer.src.awaitResult
+      assert(event == timer.TimerEvent.Tick)
   }
 
   def `cancel future after timeout`[T](d: Duration, f: Future[T])(using Async, AsyncOperations): Try[T] =

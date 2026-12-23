@@ -64,7 +64,8 @@ class StagedLockBehavior extends munit.FunSuite:
       val waiting = staging.waiting.get().nn.asInstanceOf[Cancellable]
       try
         // 1. The first source has the wait's lock.
-        assert(winning.lock.nn.acquire(), "a wait that nothing had come in for was not to be had")
+        val acquired = winning.lock.nn.acquire()
+        assert(acquired, "a wait that nothing had come in for was not to be had")
 
         // 2. The second source sees the race not yet won, and comes to the wait's lock, where it is stopped.
         val asked = new CountDownLatch(1)
@@ -76,7 +77,8 @@ class StagedLockBehavior extends munit.FunSuite:
         asking.setDaemon(true)
         staging.stopped.set(asking)
         asking.start()
-        assert(staging.arrived.await(10, TimeUnit.SECONDS), "the second source did not come to the wait's lock")
+        val arrived = staging.arrived.await(10, TimeUnit.SECONDS)
+        assert(arrived, "the second source did not come to the wait's lock")
 
         // 3. The first source completes the wait and lets the lock go.
         winning.complete(1, first)
@@ -86,7 +88,8 @@ class StagedLockBehavior extends munit.FunSuite:
 
         // 5. The second source goes on to the lock: it is to be turned away, and not held.
         staging.go.countDown()
-        assert(asked.await(10, TimeUnit.SECONDS), "the second source was held for good at the wait's lock")
+        val answered = asked.await(10, TimeUnit.SECONDS)
+        assert(answered, "the second source was held for good at the wait's lock")
         assertEquals(had.get(), java.lang.Boolean.FALSE)
         assertEquals(future.awaitResult, scala.util.Success(1))
       finally staging.go.countDown()

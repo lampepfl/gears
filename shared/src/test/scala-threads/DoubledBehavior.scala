@@ -73,7 +73,8 @@ class DoubledBehavior extends munit.FunSuite:
     )
     scope.setDaemon(true)
     scope.start()
-    assert(checked.await(30, TimeUnit.SECONDS), "the wait was not come to")
+    val reached = checked.await(30, TimeUnit.SECONDS)
+    assert(reached, "the wait was not come to")
     assert(thrown.get().isInstanceOf[IllegalStateException], s"resuming did not fail as it was to: ${thrown.get()}")
     assertEquals(free.get(), java.lang.Boolean.TRUE, "the lock was kept by a wait whose future could not be resumed")
   }
@@ -108,8 +109,10 @@ class DoubledBehavior extends munit.FunSuite:
     )
     waiter.setDaemon(true)
     waiter.start()
-    assert(registered.await(10, TimeUnit.SECONDS), "nothing waited for the group")
+    val isWaiting = registered.await(10, TimeUnit.SECONDS)
+    assert(isWaiting, "nothing waited for the group")
     member.unlink() // the last of the group goes, on this thread, which tells whoever waits
-    assert(waited.await(20, TimeUnit.SECONDS), "whoever waited for the group was not told that it was empty")
+    val wasTold = waited.await(20, TimeUnit.SECONDS)
+    assert(wasTold, "whoever waited for the group was not told that it was empty")
     assertEquals(free.get(), java.lang.Boolean.TRUE, "the group was held as it told whoever waited for it")
   }
