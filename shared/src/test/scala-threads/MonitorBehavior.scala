@@ -33,7 +33,8 @@ class MonitorBehavior extends munit.FunSuite:
       told.countDown()
 
     def check(what: String): Unit =
-      assert(told.await(20, TimeUnit.SECONDS), s"the listener was not told $what")
+      val wasTold = told.await(20, TimeUnit.SECONDS)
+      assert(wasTold, s"the listener was not told $what")
       assertEquals(free.get(), java.lang.Boolean.TRUE, s"the source was held as its listener was told $what")
 
   test("a future that has completed is free as it tells a listener that comes after") {
@@ -115,7 +116,8 @@ class MonitorBehavior extends munit.FunSuite:
       thread.start()
     racing(one.asFuture, other.asFuture)
     racing(other.asFuture, one.asFuture)
-    assert(ended.await(20, TimeUnit.SECONDS), "two races of the same futures held one another")
+    val bothEnded = ended.await(20, TimeUnit.SECONDS)
+    assert(bothEnded, "two races of the same futures held one another")
     assertEquals(together.get(), 2, "the races were not told at the same time, so nothing was put to the test")
   }
 
@@ -137,9 +139,12 @@ class MonitorBehavior extends munit.FunSuite:
         dropping.start()
         dropped.await(2, TimeUnit.SECONDS)
       assert(!through, "a listener was dropped from a timer whose monitor was another thread's")
-      assert(dropped.await(10, TimeUnit.SECONDS), "a listener was not dropped once the monitor was free")
+      val wasDropped = dropped.await(10, TimeUnit.SECONDS)
+      assert(wasDropped, "a listener was not dropped once the monitor was free")
       val running = Future(timer.run())
-      try assert(!told.await(200, TimeUnit.MILLISECONDS), "a listener that was dropped was told of a tick")
+      try
+        val wasTold = told.await(200, TimeUnit.MILLISECONDS)
+        assert(!wasTold, "a listener that was dropped was told of a tick")
       finally
         timer.cancel()
         running.awaitResult

@@ -131,8 +131,10 @@ class ListenerBehavior extends munit.FunSuite:
         val completed = l2.completeNow(1, source2)
         if completed then source2.dropListener(l2) // usually the source will do it by default
         completed
-      assert(f1.await || f2.await)
-      assert(!f1.await || !f2.await)
+      val completed1 = f1.await
+      val completed2 = f2.await
+      assert(completed1 || completed2)
+      assert(!completed1 || !completed2)
 
       assert(source1.listener.isEmpty)
       assert(source2.listener.isEmpty)
