@@ -26,8 +26,9 @@ trait SendableChannel[-T]:
     *
     * @return
     *   an [[Async.Source]] that resolves with `Right(())` when `x` is sent to the channel, `Left(Closed)` if the
-    *   channel is already closed, or `Left(Cancelled)` if it was cancelled. This source will perform a send operation
-    *   every time a listener is attached to it, or every time it is [[Async$.await]]ed on.
+    *   channel is already closed, `Left(Failed(cause))` if it was closed by a failure, or `Left(Cancelled)` if it was
+    *   cancelled. This source will perform a send operation every time a listener is attached to it, or every time it
+    *   is [[Async$.await]]ed on.
     */
   def sendSource(x: T): Async.Source[Res[Unit]]
 
@@ -45,8 +46,8 @@ end SendableChannel
 trait ReadableChannel[+T]:
   /** An [[Async.Source]] corresponding to items being sent over the channel. Note that *each* listener attached to and
     * accepting a [[Right]] value corresponds to one value received over the channel. It resolves with `Left(Closed)`
-    * once the channel is closed and every item sent before that has been received, or with `Left(Cancelled)` if the
-    * channel was [[cancel cancelled]] before that.
+    * once the channel is closed and every item sent before that has been received, with `Left(Failed(cause))` instead
+    * if it was closed by a failure, or with `Left(Cancelled)` if the channel was [[cancel cancelled]] before that.
     *
     * To create an [[Async.Source]] that reads *exactly one* item regardless of listeners attached, wrap the [[read]]
     * operation inside a [[gears.async.Future]].
