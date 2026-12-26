@@ -28,9 +28,15 @@ abstract class AbstractFileOp[F <: BaseHandle](file: F) extends RepeatableAbstra
   protected final def work(): Unit =
     file.claimWork()
     try
-      call()
-      if file.getState != HandleState.OpenState then throw new ClosedChannelException()
-    finally file.releaseWork()
+      try
+        call()
+        if file.getState != HandleState.OpenState then throw new ClosedChannelException()
+      finally file.releaseWork()
+    catch
+      case failure: Throwable =>
+        // Whoever runs the work delivers or discards its result only on success, so a failure discards it here.
+        discard()
+        throw failure
 }
 
 /** Reads from a file into the first buffer in `bufs` with remaining space, starting at `start` (advancing across
