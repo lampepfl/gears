@@ -266,6 +266,53 @@ class ChannelBehavior extends munit.FunSuite {
         assert(!failure.isInstanceOf[ChannelCancelledException])
   }
 
+  test("a channel that fails gives what it holds, then the failure, to readers and senders") {
+    Async.fromSync:
+      val failure = new RuntimeException("no more")
+      val failed = Left(Channel.Failed(failure))
+      for c <- List(BufferedChannel[Int](2), UnboundedChannel[Int]()) do
+        c.send(1)
+        c.send(2)
+        c.fail(failure)
+        c.close() // the first end is the one that is told
+        c.fail(new RuntimeException("again"))
+        val refused = intercept[ChannelClosedException](c.send(3))
+        assertEquals(refused.getCause, failure)
+        assertEquals(c.read(), Right(1))
+        assertEquals(c.read(), Right(2))
+        assertEquals(c.read(), failed)
+        c.cancel() // nothing is lost by it now
+        assertEquals(c.read(), failed)
+  }
+
+  test("a channel that fails tells the readers that wait, and lets the sends that wait finish") {
+    val failure = new RuntimeException("no more")
+    for c <- getChannels do
+      var got: Option[Either[Channel.Closed, Int]] = None
+      c.readSource.onComplete(Listener.acceptingListener((result, _) => got = Some(result)))
+      c.fail(failure)
+      assertEquals(got, Some(Left(Channel.Failed(failure))))
+    val c = SyncChannel[Int]()
+    var sent: Option[Either[Channel.Closed, Unit]] = None
+    c.sendSource(1).onComplete(Listener.acceptingListener((result, _) => sent = Some(result)))
+    c.fail(failure)
+    assertEquals(sent, None)
+    assertEquals(c.readSource.poll(), Some(Right(1)))
+    assertEquals(sent, Some(Right(())))
+    assertEquals(c.readSource.poll(), Some(Left(Channel.Failed(failure))))
+  }
+
+  test("a channel that is closed or cancelled does not fail after that") {
+    val closed = SyncChannel[Int]()
+    closed.close()
+    closed.fail(new RuntimeException("late"))
+    assertEquals(closed.readSource.poll(), Some(Left(Channel.Closed)))
+    val cancelled = SyncChannel[Int]()
+    cancelled.cancel()
+    cancelled.fail(new RuntimeException("late"))
+    assertEquals(cancelled.readSource.poll(), Some(Left(Channel.Cancelled)))
+  }
+
   test("sendImmediately tells a cancelled channel from a closed one") {
     val closed = UnboundedChannel[Int]()
     closed.close()
