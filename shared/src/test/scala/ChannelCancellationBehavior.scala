@@ -123,7 +123,7 @@ class ChannelCancellationBehavior extends munit.FunSuite:
       assert(dead.received.isEmpty)
       assertEquals(live.received.toList, List(Left(Channel.Closed)))
 
-  test("close skips dead senders left in the queue and completes live senders"):
+  test("closing leaves live senders to be read from, past dead senders left in the queue"):
     for c <- List(SyncChannel[Int](), BufferedChannel[Int](1)) do
       c.sendSource(0).poll() // Fill the buffer, if any.
       val dead = new Probe[Either[Channel.Closed, Unit]]
@@ -132,5 +132,7 @@ class ChannelCancellationBehavior extends munit.FunSuite:
       c.sendSource(2).onComplete(live)
       dead.active = false
       c.close()
+      assert(live.received.isEmpty)
+      while c.readSource.poll().exists(_.isRight) do ()
       assert(dead.received.isEmpty)
-      assertEquals(live.received.toList, List(Left(Channel.Closed)))
+      assertEquals(live.received.toList, List(Right(())))
