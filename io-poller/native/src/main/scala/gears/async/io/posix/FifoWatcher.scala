@@ -19,7 +19,12 @@ import scala.scalanative.unsigned.*
   * (when `select` sees readiness with no bytes available; actual data readiness is left to kqueue). Call `forget`
   * before closing a descriptor so a reused fd is not watched spuriously.
   */
-private[io] object FifoWatcher {
+private[io] object FifoWatcher extends FifoWatcher(FifoSelect.gears_select_readable(_, _, _))
+
+/** @param select
+  *   waits until one of `count` descriptors is readable and reports which are, like `gears_select_readable`
+  */
+private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
 
   // Guarded by `lock`: the watches, by descriptor and then by owner, and the thread's wake-up pipe once started.
   private val lock = new Object
@@ -86,7 +91,7 @@ private[io] object FifoWatcher {
         }
         i
       }
-      val n = FifoSelect.gears_select_readable(fds.at(0), count, ready.at(0))
+      val n = select(fds.at(0), count, ready.at(0))
       if n < 0 then {
         val code = errno.errno
         // A descriptor closed without being forgotten: drop those that are not open, rather than fail every wait.
@@ -116,7 +121,7 @@ private[io] object FifoWatcher {
 }
 
 @extern
-private object FifoSelect {
+private[io] object FifoSelect {
 
   /** Return flag from `gears_select_readable` indicating readability with zero bytes available (EOF). */
   inline val Ended = 1
