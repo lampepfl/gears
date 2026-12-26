@@ -24,7 +24,6 @@ import gears.async.io.UnixStreams
 
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeoutException
 
 /** A simple API written over `Io` alone: result-returning methods that own the op and the slot the caller would
@@ -164,17 +163,16 @@ object SimpleIO {
 
   /** A stream of chunks, each a `Received` the consumer releases: `read` gives the next, or `None` at the end of the
     * stream, and throws the read's failure if it ended with one; `close` stops the stream early and releases the chunks
-    * read ahead and not yet taken, so the pool may be closed afterwards. The channel is never closed, since a closed
-    * gears channel drops what it still holds: the end of the stream is a `None` sent after the last chunk.
+    * read ahead and not yet taken, so the pool may be closed afterwards. The reader closes the channel after the last
+    * chunk, which is how the end of the stream is known.
     */
-  final class Chunks private[SimpleIO] (channel: Channel[Option[Received]], reader: Future[Unit]) {
+  final class Chunks private[SimpleIO] (channel: Channel[Received], reader: Future[Unit]) {
 
     def read()(using Async): Option[Received] = channel.read() match {
-      case Right(Some(chunk)) => Some(chunk)
-      case Right(None)        =>
+      case Right(chunk)         => Some(chunk)
+      case Left(Channel.Closed) =>
         reader.await // rethrows the failure that ended the stream, if one did
         None
-      case Left(Channel.Closed) => None // never closed; for the compiler
     }
 
     def close()(using Async): Unit = {
@@ -183,8 +181,8 @@ object SimpleIO {
       var draining = true
       while draining do
         channel.readSource.poll() match {
-          case Some(Right(Some(chunk))) => chunk.release()
-          case _                        => draining = false
+          case Some(Right(chunk)) => chunk.release()
+          case _                  => draining = false
         }
     }
   }
@@ -200,7 +198,7 @@ object SimpleIO {
       io: Io[ByteStreams]
   )(handle: io.ops.Readable, pool: BufferPool, backlog: Int)(using Async.Spawn): Chunks = {
     require(pool.buffers >= backlog + 2, s"a backlog of $backlog needs a pool of ${backlog + 2} buffers")
-    val channel = BufferedChannel[Option[Received]](backlog)
+    val channel = BufferedChannel[Received](backlog)
     val reader = Future {
       val into = Slot[Received]()
       val read = io.ops.read(handle, pool, into)
@@ -212,20 +210,17 @@ object SimpleIO {
           val chunk = into.clear()
           if chunk.buffer.hasRemaining then {
             inHand = chunk
-            channel.send(Some(chunk)) // delivered, or thrown with the chunk still in hand, never both
+            channel.send(chunk) // delivered, or thrown with the chunk still in hand, never both
             inHand = null
           } else {
             chunk.release()
             atEnd = true
           }
         }
-        channel.send(None)
-      } catch {
-        case cancelled: CancellationException => throw cancelled // the consumer is closing, and drains the channel
-        case failure: Throwable               =>
-          channel.send(None) // so that the consumer's next read finds the end, and the failure from `reader`
-          throw failure
-      } finally if inHand != null then inHand.release()
+      } finally {
+        if inHand != null then inHand.release()
+        channel.close() // the consumer still reads what was sent, and then finds the end, or the failure from `reader`
+      }
     }
     new Chunks(channel, reader)
   }
