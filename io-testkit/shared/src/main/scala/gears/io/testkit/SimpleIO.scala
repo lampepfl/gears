@@ -3,6 +3,7 @@ package gears.io.testkit
 import gears.async.Async
 import gears.async.BufferedChannel
 import gears.async.Channel
+import gears.async.ChannelCancelledException
 import gears.async.Future
 import gears.async.io.BufferPool
 import gears.async.io.ByteStreams
@@ -24,6 +25,7 @@ import gears.async.io.UnixStreams
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeoutException
 
 /** A simple API written over `Io` alone: result-returning methods that own the op and the slot the caller would
@@ -164,15 +166,14 @@ object SimpleIO {
   /** A stream of chunks, each a `Received` the consumer releases: `read` gives the next, or `None` at the end of the
     * stream, and throws the read's failure if it ended with one; `close` stops the stream early and releases the chunks
     * read ahead and not yet taken, so the pool may be closed afterwards. The reader closes the channel after the last
-    * chunk, which is how the end of the stream is known.
+    * chunk, or fails it with the read's failure, which is how the end of the stream is known.
     */
   final class Chunks private[SimpleIO] (channel: Channel[Received], reader: Future[Unit]) {
 
     def read()(using Async): Option[Received] = channel.read() match {
-      case Right(chunk) => Some(chunk)
-      case Left(_)      =>
-        reader.await // rethrows the failure that ended the stream, if one did
-        None
+      case Right(chunk)                  => Some(chunk)
+      case Left(Channel.Failed(failure)) => throw failure
+      case Left(_)                       => None
     }
 
     def close()(using Async): Unit = {
@@ -217,10 +218,15 @@ object SimpleIO {
             atEnd = true
           }
         }
-      } finally {
-        if inHand != null then inHand.release()
-        channel.close() // the consumer still reads what was sent, and then finds the end, or the failure from `reader`
-      }
+        channel.close() // the consumer still reads what was sent, and then finds the end
+      } catch {
+        case cancelled: CancellationException =>
+          channel.fail(ChannelCancelledException()) // the cancellation is the reader's own, not the consumer's
+          throw cancelled
+        case failure: Throwable =>
+          channel.fail(failure)
+          throw failure
+      } finally if inHand != null then inHand.release()
     }
     new Chunks(channel, reader)
   }
