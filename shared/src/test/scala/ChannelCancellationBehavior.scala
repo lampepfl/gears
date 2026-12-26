@@ -133,4 +133,4 @@ class ChannelCancellationBehavior extends munit.FunSuite:
       dead.active = false
       c.cancel()
       assert(dead.received.isEmpty)
-      assertEquals(live.received.toList, List(Left(Channel.Closed)))
+      assertEquals(live.received.toList, List(Left(Channel.Cancelled)))

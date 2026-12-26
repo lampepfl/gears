@@ -169,8 +169,8 @@ object SimpleIO {
   final class Chunks private[SimpleIO] (channel: Channel[Received], reader: Future[Unit]) {
 
     def read()(using Async): Option[Received] = channel.read() match {
-      case Right(chunk)         => Some(chunk)
-      case Left(Channel.Closed) =>
+      case Right(chunk) => Some(chunk)
+      case Left(_)      =>
         reader.await // rethrows the failure that ended the stream, if one did
         None
     }
