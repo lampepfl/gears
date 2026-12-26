@@ -16,12 +16,12 @@ import gears.async.io.shareable.TimerHeap.TimerOp
 
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Shared test doubles for handle-state suites: a handle that counts cleanup calls, a fake `EventSource` that counts
-  * listener calls, and a fake `ReadinessOp` that records readiness callbacks.
+/** Shared test doubles for handle-state suites: a handle that counts cleanup calls and can be made to fail them, a fake
+  * `EventSource` that counts listener calls, and a fake `ReadinessOp` that records readiness callbacks.
   */
 trait HandleStateFixtures { self: munit.FunSuite =>
 
-  protected final class TestHandle(queued: Boolean = false)
+  protected final class TestHandle(queued: Boolean = false, failure: Throwable | Null = null)
       extends AbstractBaseHandle(new HandleOwner),
         AbstractReadinessHandle {
     type Source = EventSource { type Handle = ReadinessHandle }
@@ -30,6 +30,7 @@ trait HandleStateFixtures { self: munit.FunSuite =>
     open()
     def cleanup()(using ClosePermit): Boolean = {
       cleanups.incrementAndGet()
+      if failure != null then throw failure
       assert(compareAndSetState(HandleState.ClosingState, HandleState.ClosedState))
       true
     }
