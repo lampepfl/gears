@@ -2,6 +2,7 @@ package gears.async.io
 package posix
 
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.immutable
 import scala.collection.mutable
 import scala.scalanative.libc.errno
 import scala.scalanative.posix.errno.EBADF
@@ -28,7 +29,13 @@ private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
 
   // Guarded by `lock`: the watches, by descriptor and then by owner, and the thread's wake-up pipe once started.
   private val lock = new Object
-  private val watches = mutable.HashMap.empty[Int, mutable.HashMap[AnyRef, () => Unit]]
+  private val watches = mutable.HashMap.empty[Int, Watched]
+
+  /** The watches of one descriptor. Adding a watch makes a new `Watched`, so that a `select` result can be told apart
+    * from watches added since, whether for the same descriptor or for a new one with the same number.
+    */
+  private final class Watched(val owners: immutable.Map[AnyRef, () => Unit])
+
   private var wakeRead = -1
   private var wakeWrite = -1
   private val started = new AtomicBoolean(false)
@@ -39,7 +46,8 @@ private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
   def watch(fd: Int, owner: AnyRef, onReadable: () => Unit): Unit = {
     if !started.get() then start()
     lock.synchronized {
-      watches.getOrElseUpdate(fd, mutable.HashMap.empty).update(owner, onReadable)
+      val others = watches.get(fd).fold(immutable.Map.empty[AnyRef, () => Unit])(_.owners)
+      watches.update(fd, new Watched(others.updated(owner, onReadable)))
       poke()
     }
   }
@@ -75,6 +83,7 @@ private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
     var capacity = 16
     var fds = new Array[CInt](capacity)
     var ready = new Array[CInt](capacity)
+    var looked = new Array[Watched | Null](capacity)
     val drain = new Array[Byte](64)
     while true do {
       val count = lock.synchronized {
@@ -82,11 +91,13 @@ private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
           capacity = (watches.size + 1) * 2
           fds = new Array[CInt](capacity)
           ready = new Array[CInt](capacity)
+          looked = new Array[Watched | Null](capacity)
         }
         fds(0) = wakeRead
         var i = 1
-        for fd <- watches.keys do {
+        for (fd, watched) <- watches do {
           fds(i) = fd
+          looked(i) = watched
           i += 1
         }
         i
@@ -108,8 +119,11 @@ private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
           while i < count do {
             // Notify waiters only on EOF (`Ended`), which kqueue does not report. When bytes are available, kqueue
             // already reports readability, so drop the watch without notifying to avoid waking the worker twice.
-            if ready(i) == FifoSelect.Ended then watches.remove(fds(i)).foreach(readable ++= _.values)
-            else if ready(i) != 0 then watches.remove(fds(i)): Unit
+            // Watches added since `select` began are kept, for the next `select`.
+            val watched = looked(i)
+            if ready(i) != 0 && watches.get(fds(i)).exists(_ eq watched) then
+              watches.remove(fds(i))
+              if ready(i) == FifoSelect.Ended then readable ++= watched.nn.owners.values
             i += 1
           }
           readable
