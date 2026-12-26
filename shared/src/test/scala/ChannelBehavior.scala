@@ -4,6 +4,7 @@ import gears.async.{
   Async,
   BufferedChannel,
   Channel,
+  ChannelCancelledException,
   ChannelClosedException,
   ChannelMultiplexer,
   Future,
@@ -216,6 +217,18 @@ class ChannelBehavior extends munit.FunSuite {
         assertEquals(c.read(), Left(Channel.Closed))
   }
 
+  test("cancelling a closed channel fails the senders that still wait") {
+    val c = BufferedChannel[Int](1)
+    c.sendSource(1).poll()
+    var sent: Option[Either[Channel.Closed, Unit]] = None
+    c.sendSource(2).onComplete(Listener.acceptingListener((result, _) => sent = Some(result)))
+    c.close()
+    assertEquals(sent, None)
+    c.cancel()
+    assertEquals(sent, Some(Left(Channel.Cancelled)))
+    assertEquals(c.readSource.poll(), Some(Left(Channel.Cancelled)))
+  }
+
   test("a sender that waits on a closed channel may still withdraw") {
     val c = SyncChannel[Int]()
     val source = c.sendSource(1)
@@ -224,6 +237,60 @@ class ChannelBehavior extends munit.FunSuite {
     c.close()
     source.dropListener(listener)
     assertEquals(c.readSource.poll(), Some(Left(Channel.Closed)))
+  }
+
+  test("cancelling a channel drops what it holds, and fails the senders") {
+    Async.fromSync:
+      for close <- List(false, true) do
+        for c <- List(BufferedChannel[Int](2), UnboundedChannel[Int]()) do
+          c.send(1)
+          c.send(2)
+          if close then c.close()
+          c.cancel()
+          assertEquals(c.read(), Left(Channel.Cancelled))
+          intercept[ChannelCancelledException](c.send(3))
+          c.close()
+          assertEquals(c.read(), Left(Channel.Cancelled))
+  }
+
+  test("a channel that was closed and read to its end stays closed when it is cancelled") {
+    Async.fromSync:
+      for c <- getChannels do
+        val sending = Future(c.send(1))
+        assertEquals(c.read(), Right(1))
+        sending.await
+        c.close()
+        c.cancel()
+        assertEquals(c.read(), Left(Channel.Closed))
+        val failure = intercept[ChannelClosedException](c.send(2))
+        assert(!failure.isInstanceOf[ChannelCancelledException])
+  }
+
+  test("sendImmediately tells a cancelled channel from a closed one") {
+    val closed = UnboundedChannel[Int]()
+    closed.close()
+    val failure = intercept[ChannelClosedException](closed.sendImmediately(1))
+    assert(!failure.isInstanceOf[ChannelCancelledException])
+    val cancelled = UnboundedChannel[Int]()
+    cancelled.cancel()
+    intercept[ChannelCancelledException](cancelled.sendImmediately(1))
+  }
+
+  test("cancelling a channel ends the readers that wait") {
+    for c <- getChannels do
+      var got: Option[Either[Channel.Closed, Int]] = None
+      c.readSource.onComplete(Listener.acceptingListener((result, _) => got = Some(result)))
+      c.cancel()
+      assertEquals(got, Some(Left(Channel.Cancelled)))
+  }
+
+  test("a sender that is told of a cancelled channel may use it at once") {
+    val c = SyncChannel[Int]()
+    var again = List.empty[Option[Either[Channel.Closed, Unit]]]
+    for i <- 1 to 2 do
+      c.sendSource(i).onComplete(Listener.acceptingListener((_, _) => again ::= c.sendSource(3).poll()))
+    c.cancel()
+    assertEquals(again, List.fill(2)(Some(Left(Channel.Cancelled))))
   }
 
   test("closing a channel ends the readers that wait") {
