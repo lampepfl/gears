@@ -199,17 +199,43 @@ class ChannelBehavior extends munit.FunSuite {
         assertEquals(c.read(), Left(Channel.Closed))
   }
 
-  test("closing a full channel fails the senders that wait for room, and keeps what is in it") {
+  test("a send that waits when the channel is closed finishes once there is a reader for it") {
     Async.fromSync:
-      val c = BufferedChannel[Int](1)
-      c.send(1)
-      var sent: Option[Either[Channel.Closed, Unit]] = None
-      c.sendSource(2).onComplete(Listener.acceptingListener((result, _) => sent = Some(result)))
-      assertEquals(sent, None)
-      c.close()
-      assertEquals(sent, Some(Left(Channel.Closed)))
-      assertEquals(c.read(), Right(1))
-      assertEquals(c.read(), Left(Channel.Closed))
+      for c <- List(SyncChannel[Int](), BufferedChannel[Int](1)) do
+        c.sendSource(1).poll() // fills the buffer, if there is one
+        val held = c match
+          case _: BufferedChannel[?] => List(1)
+          case _                     => Nil
+        var sent = List.empty[Either[Channel.Closed, Unit]]
+        for i <- 2 to 3 do c.sendSource(i).onComplete(Listener.acceptingListener((result, _) => sent ::= result))
+        c.close()
+        assertEquals(sent, Nil)
+        intercept[ChannelClosedException](c.send(4))
+        for i <- held ++ List(2, 3) do assertEquals(c.read(), Right(i))
+        assertEquals(sent, List(Right(()), Right(())))
+        assertEquals(c.read(), Left(Channel.Closed))
+  }
+
+  test("cancelling a closed channel fails the senders that still wait") {
+    val c = BufferedChannel[Int](1)
+    c.sendSource(1).poll()
+    var sent: Option[Either[Channel.Closed, Unit]] = None
+    c.sendSource(2).onComplete(Listener.acceptingListener((result, _) => sent = Some(result)))
+    c.close()
+    assertEquals(sent, None)
+    c.cancel()
+    assertEquals(sent, Some(Left(Channel.Closed)))
+    assertEquals(c.readSource.poll(), Some(Left(Channel.Closed)))
+  }
+
+  test("a sender that waits on a closed channel may still withdraw") {
+    val c = SyncChannel[Int]()
+    val source = c.sendSource(1)
+    val listener = Listener.acceptingListener[Either[Channel.Closed, Unit]]((_, _) => fail("it had withdrawn"))
+    source.onComplete(listener)
+    c.close()
+    source.dropListener(listener)
+    assertEquals(c.readSource.poll(), Some(Left(Channel.Closed)))
   }
 
   test("cancelling a channel drops what it holds, and fails the senders") {
