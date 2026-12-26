@@ -3,6 +3,7 @@ package gears.io.testkit
 import gears.async.Async
 import gears.async.BufferedChannel
 import gears.async.Channel
+import gears.async.ChannelCancelledException
 import gears.async.Future
 import gears.async.io.BufferPool
 import gears.async.io.ByteStreams
@@ -24,6 +25,7 @@ import gears.async.io.UnixStreams
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeoutException
 
 /** A simple API written over `Io` alone: result-returning methods that own the op and the slot the caller would
@@ -218,6 +220,9 @@ object SimpleIO {
         }
         channel.close() // the consumer still reads what was sent, and then finds the end
       } catch {
+        case cancelled: CancellationException =>
+          channel.fail(ChannelCancelledException()) // the cancellation is the reader's own, not the consumer's
+          throw cancelled
         case failure: Throwable =>
           channel.fail(failure)
           throw failure
