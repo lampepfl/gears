@@ -45,7 +45,7 @@ end SendableChannel
 trait ReadableChannel[+T]:
   /** An [[Async.Source]] corresponding to items being sent over the channel. Note that *each* listener attached to and
     * accepting a [[Right]] value corresponds to one value received over the channel. It resolves with `Left(Closed)`
-    * once the channel is closed and every item it still held has been received.
+    * once the channel is closed and every item sent before that has been received.
     *
     * To create an [[Async.Source]] that reads *exactly one* item regardless of listeners attached, wrap the [[read]]
     * operation inside a [[gears.async.Future]].
@@ -56,7 +56,7 @@ trait ReadableChannel[+T]:
   val readSource: Async.Source[Res[T]]
 
   /** Read an item from the channel, suspending until the item has been received. Returns `Left(Closed)` if the channel
-    * was closed and every item it still held has been received.
+    * was closed and every item sent before that has been received.
     */
   def read()(using Async): Res[T] = readSource.awaitResult
 
@@ -71,9 +71,9 @@ end ReadableChannel
 
 /** A generic channel that can be sent to, received from and closed.
   *
-  * Closing a channel ends the sending side only: no more items can be sent, but every item whose send succeeded can
-  * still be received, after which readers are told that the channel is closed. A sender can therefore close the channel
-  * to signal the end of its items. The receiving side is ended by [[ReadableChannel.cancel cancel]], for a reader that
+  * Closing a channel ends the sending side only: no more sends can begin, but every item whose send had begun can still
+  * be received, after which readers are told that the channel is closed. A sender can therefore close the channel to
+  * signal the end of its items. The receiving side is ended by [[ReadableChannel.cancel cancel]], for a reader that
   * wants no more: it drops what the channel holds, and fails the senders.
   * @example
   *   {{{
@@ -103,9 +103,12 @@ trait Channel[T] extends SendableChannel[T], ReadableChannel[T], java.io.Closeab
   /** Restrict this channel to read-only. */
   inline final def asReadable: ReadableChannel[T] = this
 
-  /** Closes the channel for sending. Sends from now on, and those still waiting for a reader or for room in the buffer,
-    * fail with [[ChannelClosedException]]. Items that the channel already holds can still be read; readers get
-    * `Left(Closed)` after the last of them, and those waiting now get it at once. Closing again has no effect.
+  /** Closes the channel for sending. Sends from now on fail with [[ChannelClosedException]]. Items that the channel
+    * already holds can still be read, and so can those of sends still waiting for a reader or for room in the buffer,
+    * which finish as they would have before the close. Readers get `Left(Closed)` after the last item, and those
+    * waiting now get it at once. Closing again has no effect.
+    *
+    * If nothing reads the channel any more, waiting sends are not ended by this, but by [[cancel]].
     */
   def close(): Unit
 
@@ -159,8 +162,8 @@ object SyncChannel:
 
   private class Impl[T] extends Channel.Impl[T] with SyncChannel[T]:
     override def pollRead(r: Reader): Boolean = locked:
-      // match reader with buffer of senders
-      checkClosed(readSource, r) || cells.matchReader(r)
+      // match reader with buffer of senders, which may still wait after the channel is closed
+      cells.matchReader(r) || checkClosed(readSource, r)
 
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       // match reader with buffer of senders
@@ -266,7 +269,7 @@ object Channel:
       */
     private inline def tryDrop(inline body: Unit): Unit =
       if !lock.isHeldByCurrentThread && lock.tryLock() then
-        try { if !isClosed then body }
+        try body
         finally lock.unlock()
 
     private def dropReader(r: Reader): Unit =
@@ -297,7 +300,8 @@ object Channel:
       locked:
         if !isClosed then
           isClosed = true
-          cells.cancel()
+          // Senders that wait began before the close: a reader still takes what they send.
+          if cells.hasReader then cells.cancel()
     override final def cancel(): Unit =
       locked:
         isClosed = true
