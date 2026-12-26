@@ -59,13 +59,22 @@ trait ReadableChannel[+T]:
     * was closed and every item it still held has been received.
     */
   def read()(using Async): Res[T] = readSource.awaitResult
+
+  /** Abandons the channel: nothing more will be read from it. Items that it still holds are dropped, and it is closed:
+    * sends from now on, and those still waiting, fail with [[ChannelClosedException]], and readers get `Left(Closed)`.
+    * This also ends what is left to read of a channel that was closed before. Cancelling again has no effect.
+    *
+    * If the items must be released, close the channel and read those that are left instead.
+    */
+  def cancel(): Unit
 end ReadableChannel
 
 /** A generic channel that can be sent to, received from and closed.
   *
   * Closing a channel ends the sending side only: no more items can be sent, but every item whose send succeeded can
   * still be received, after which readers are told that the channel is closed. A sender can therefore close the channel
-  * to signal the end of its items.
+  * to signal the end of its items. The receiving side is ended by [[ReadableChannel.cancel cancel]], for a reader that
+  * wants no more: it drops what the channel holds, and fails the senders.
   * @example
   *   {{{
   * // send from one Future, read from multiple
@@ -167,6 +176,8 @@ object BufferedChannel:
     require(size > 0, "Buffered channels must have a buffer size greater than 0")
     val buf = new mutable.Queue[T](size)
 
+    override protected def dropHeld(): Unit = buf.clear()
+
     // Match a reader -> check space in buf -> fail
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       checkClosed(src, s) || cells.matchSender(src, s) || senderToBuf(src, s)
@@ -200,6 +211,8 @@ object UnboundedChannel:
 
   private final class Impl[T]() extends Channel.Impl[T] with UnboundedChannel[T] {
     val buf = new mutable.Queue[T]()
+
+    override protected def dropHeld(): Unit = buf.clear()
 
     override def sendImmediately(x: T): Unit =
       var result: SendResult = Left(Closed)
@@ -285,6 +298,14 @@ object Channel:
         if !isClosed then
           isClosed = true
           cells.cancel()
+    override final def cancel(): Unit =
+      locked:
+        isClosed = true
+        dropHeld()
+        cells.cancel()
+
+    /** Drops the items in the channel's buffer, if it has one. Called holding the channel's lock. */
+    protected def dropHeld(): Unit = ()
 
     /** Complete a pair of locked sender and reader. */
     protected final def complete(src: CanSend, reader: Listener[ReadResult], sender: Listener[SendResult]) =
@@ -374,14 +395,16 @@ object Channel:
             ()
           case listener: (r.type | s.type) => listener
 
+      /** Tells every waiting reader or sender that the channel is closed. */
       def cancel() =
-        pending.foreach {
+        // Emptied first: a listener may use the channel again as it completes.
+        val waiting = pending.removeAll()
+        reader = 0
+        sender = 0
+        waiting.foreach {
           case (src, s)  => s.completeNow(Left(Closed), src)
           case r: Reader => r.completeNow(Left(Closed), readSource)
         }
-        pending.clear()
-        reader = 0
-        sender = 0
     end CellBuf
   end Impl
 end Channel

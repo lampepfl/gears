@@ -212,6 +212,37 @@ class ChannelBehavior extends munit.FunSuite {
       assertEquals(c.read(), Left(Channel.Closed))
   }
 
+  test("cancelling a channel drops what it holds, and fails the senders") {
+    Async.fromSync:
+      for close <- List(false, true) do
+        for c <- List(BufferedChannel[Int](2), UnboundedChannel[Int]()) do
+          c.send(1)
+          c.send(2)
+          if close then c.close()
+          c.cancel()
+          assertEquals(c.read(), Left(Channel.Closed))
+          intercept[ChannelClosedException](c.send(3))
+          c.cancel()
+          assertEquals(c.read(), Left(Channel.Closed))
+  }
+
+  test("cancelling a channel ends the readers that wait") {
+    for c <- getChannels do
+      var got: Option[Either[Channel.Closed, Int]] = None
+      c.readSource.onComplete(Listener.acceptingListener((result, _) => got = Some(result)))
+      c.cancel()
+      assertEquals(got, Some(Left(Channel.Closed)))
+  }
+
+  test("a sender that is told of a cancelled channel may use it at once") {
+    val c = SyncChannel[Int]()
+    var again = List.empty[Option[Either[Channel.Closed, Unit]]]
+    for i <- 1 to 2 do
+      c.sendSource(i).onComplete(Listener.acceptingListener((_, _) => again ::= c.sendSource(3).poll()))
+    c.cancel()
+    assertEquals(again, List.fill(2)(Some(Left(Channel.Closed))))
+  }
+
   test("closing a channel ends the readers that wait") {
     for c <- getChannels do
       var got: Option[Either[Channel.Closed, Int]] = None
