@@ -44,7 +44,8 @@ end SendableChannel
   */
 trait ReadableChannel[+T]:
   /** An [[Async.Source]] corresponding to items being sent over the channel. Note that *each* listener attached to and
-    * accepting a [[Right]] value corresponds to one value received over the channel.
+    * accepting a [[Right]] value corresponds to one value received over the channel. It resolves with `Left(Closed)`
+    * once the channel is closed and every item it still held has been received.
     *
     * To create an [[Async.Source]] that reads *exactly one* item regardless of listeners attached, wrap the [[read]]
     * operation inside a [[gears.async.Future]].
@@ -54,13 +55,17 @@ trait ReadableChannel[+T]:
     */
   val readSource: Async.Source[Res[T]]
 
-  /** Read an item from the channel, suspending until the item has been received. Returns
-    * `Failure(ChannelClosedException)` if the channel was closed.
+  /** Read an item from the channel, suspending until the item has been received. Returns `Left(Closed)` if the channel
+    * was closed and every item it still held has been received.
     */
   def read()(using Async): Res[T] = readSource.awaitResult
 end ReadableChannel
 
 /** A generic channel that can be sent to, received from and closed.
+  *
+  * Closing a channel ends the sending side only: no more items can be sent, but every item whose send succeeded can
+  * still be received, after which readers are told that the channel is closed. A sender can therefore close the channel
+  * to signal the end of its items.
   * @example
   *   {{{
   * // send from one Future, read from multiple
@@ -68,7 +73,7 @@ end ReadableChannel
   * val sender = Future:
   *   for i <- 1 to 20 do
   *     ch.send(i)
-  *     ch.close()
+  *   ch.close()
   * val receivers = (1 to 5).map: n =>
   *   Future:
   *     boundary:
@@ -88,6 +93,12 @@ trait Channel[T] extends SendableChannel[T], ReadableChannel[T], java.io.Closeab
 
   /** Restrict this channel to read-only. */
   inline final def asReadable: ReadableChannel[T] = this
+
+  /** Closes the channel for sending. Sends from now on, and those still waiting for a reader or for room in the buffer,
+    * fail with [[ChannelClosedException]]. Items that the channel already holds can still be read; readers get
+    * `Left(Closed)` after the last of them, and those waiting now get it at once. Closing again has no effect.
+    */
+  def close(): Unit
 
   /** Restrict this channel to close-only. */
   inline final def asCloseable: java.io.Closeable = this
@@ -129,8 +140,7 @@ trait UnboundedChannel[T] extends BufferedChannel[T]:
 
 /** The exception raised by [[Channel.send send]] (or [[UnboundedChannel.sendImmediately]]) on a closed [[Channel]].
   *
-  * It is also returned wrapped in `Failure` when reading form a closed channel. [[ChannelMultiplexer]] sends
-  * `Failure(ChannelClosedException)` to all subscribers when it receives a `close()` signal.
+  * [[ChannelMultiplexer]] also sends it, as `Failure(ChannelClosedException)`, to all subscribers when it is closed.
   */
 class ChannelClosedException extends Exception
 
@@ -164,8 +174,7 @@ object BufferedChannel:
     // Check space in buf -> fail
     // If we can pop from buf -> try to feed a sender
     override def pollRead(r: Reader): Boolean = locked:
-      if checkClosed(readSource, r) then true
-      else if !buf.isEmpty then
+      if !buf.isEmpty then
         if r.completeNow(Right(buf.head), readSource) then
           buf.dequeue()
           // A cancelled sender may still be queued when its drop request could not acquire the channel lock.
@@ -174,7 +183,7 @@ object BufferedChannel:
             cells.dequeue() // buf always has space available after dequeue
             senderToBuf(src, s)
         true
-      else false
+      else checkClosed(readSource, r) // only once everything sent before the close has been read
 
     // Try to add a sender to the buffer
     def senderToBuf(src: CanSend, s: Sender): Boolean =
@@ -198,13 +207,12 @@ object UnboundedChannel:
       if result.isLeft then throw ChannelClosedException()
 
     override def pollRead(r: Reader): Boolean = locked:
-      if checkClosed(readSource, r) then true
-      else if !buf.isEmpty then
+      if !buf.isEmpty then
         if r.completeNow(Right(buf.head), readSource) then
           // there are never senders in the cells
           buf.dequeue()
         true
-      else false
+      else checkClosed(readSource, r) // only once everything sent before the close has been read
 
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       if checkClosed(src, s) || cells.matchSender(src, s) then true
@@ -216,7 +224,7 @@ object UnboundedChannel:
 end UnboundedChannel
 
 object Channel:
-  /** Signals that the channel is closed. */
+  /** Signals that the channel is closed, and that there is nothing left in it to read. */
   case object Closed
 
   type Closed = Closed.type
@@ -381,7 +389,8 @@ end Channel
 /** Channel multiplexer is an object where one can register publisher and subscriber channels. When it is run, it
   * continuously races the set of publishers and once it reads a value, it sends a copy to each subscriber.
   *
-  * When a publisher or subscriber channel is closed, it will be removed from the multiplexer's set.
+  * A subscriber channel that is closed is removed from the multiplexer's set, and so is a publisher channel, once every
+  * item it still held has been read.
   *
   * For an unchanging set of publishers and subscribers and assuming that the multiplexer is the only reader of the
   * publisher channels, every subscriber will receive the same set of messages, in the same order and it will be exactly
