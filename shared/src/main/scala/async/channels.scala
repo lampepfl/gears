@@ -25,26 +25,29 @@ trait SendableChannel[-T]:
     * }}}
     *
     * @return
-    *   an [[Async.Source]] that resolves with `Right(())` when `x` is sent to the channel, or `Left(Closed)` if the
-    *   channel is already closed. This source will perform a send operation every time a listener is attached to it, or
-    *   every time it is [[Async$.await]]ed on.
+    *   an [[Async.Source]] that resolves with `Right(())` when `x` is sent to the channel, `Left(Closed)` if the
+    *   channel is already closed, `Left(Failed(cause))` if it was closed by a failure, or `Left(Cancelled)` if it was
+    *   cancelled. This source will perform a send operation every time a listener is attached to it, or every time it
+    *   is [[Async$.await]]ed on.
     */
   def sendSource(x: T): Async.Source[Res[Unit]]
 
   /** Send `x` over the channel, suspending until the item has been sent or, if the channel is buffered, queued.
     * @throws ChannelClosedException
-    *   if the channel was closed.
+    *   if the channel was closed, a [[ChannelCancelledException]] if it was cancelled.
     */
   def send(x: T)(using Async): Unit = sendSource(x).awaitResult match
-    case Right(_) => ()
-    case Left(_)  => throw ChannelClosedException()
+    case Right(_)  => ()
+    case Left(end) => throw Channel.exception(end)
 end SendableChannel
 
 /** The part of a channel one can read values from. Blocking behavior depends on the implementation.
   */
 trait ReadableChannel[+T]:
   /** An [[Async.Source]] corresponding to items being sent over the channel. Note that *each* listener attached to and
-    * accepting a [[Right]] value corresponds to one value received over the channel.
+    * accepting a [[Right]] value corresponds to one value received over the channel. It resolves with `Left(Closed)`
+    * once the channel is closed and every item sent before that has been received, with `Left(Failed(cause))` instead
+    * if it was closed by a failure, or with `Left(Cancelled)` if the channel was [[cancel cancelled]] before that.
     *
     * To create an [[Async.Source]] that reads *exactly one* item regardless of listeners attached, wrap the [[read]]
     * operation inside a [[gears.async.Future]].
@@ -54,13 +57,30 @@ trait ReadableChannel[+T]:
     */
   val readSource: Async.Source[Res[T]]
 
-  /** Read an item from the channel, suspending until the item has been received. Returns
-    * `Failure(ChannelClosedException)` if the channel was closed.
+  /** Read an item from the channel, suspending until the item has been received. Returns `Left(Closed)` if the channel
+    * was closed and every item sent before that has been received, `Left(Failed(cause))` if it was closed by a failure
+    * instead, or `Left(Cancelled)` if it was [[cancel cancelled]] first.
     */
   def read()(using Async): Res[T] = readSource.awaitResult
+
+  /** Abandons the channel: nothing more will be read from it. Items that it still holds are dropped. Sends from now on,
+    * and those still waiting, fail with [[ChannelCancelledException]], and readers get `Left(Cancelled)`.
+    *
+    * This also ends what is left to read of a channel that was closed before. One that was closed and has been read to
+    * its end has lost nothing: cancelling it has no effect, and its readers still get `Left(Closed)`, or
+    * `Left(Failed(cause))`.
+    *
+    * If the items must be released, close the channel and read those that are left instead.
+    */
+  def cancel(): Unit
 end ReadableChannel
 
 /** A generic channel that can be sent to, received from and closed.
+  *
+  * Closing a channel ends the sending side only: no more sends can begin, but every item whose send had begun can still
+  * be received, after which readers are told that the channel is closed. A sender can therefore close the channel to
+  * signal the end of its items. The receiving side is ended by [[ReadableChannel.cancel cancel]], for a reader that
+  * wants no more: it drops what the channel holds, and fails the senders.
   * @example
   *   {{{
   * // send from one Future, read from multiple
@@ -68,7 +88,7 @@ end ReadableChannel
   * val sender = Future:
   *   for i <- 1 to 20 do
   *     ch.send(i)
-  *     ch.close()
+  *   ch.close()
   * val receivers = (1 to 5).map: n =>
   *   Future:
   *     boundary:
@@ -88,6 +108,24 @@ trait Channel[T] extends SendableChannel[T], ReadableChannel[T], java.io.Closeab
 
   /** Restrict this channel to read-only. */
   inline final def asReadable: ReadableChannel[T] = this
+
+  /** Closes the channel for sending. Sends from now on fail with [[ChannelClosedException]]. Items that the channel
+    * already holds can still be read, and so can those of sends still waiting for a reader or for room in the buffer,
+    * which finish as they would have before the close. Readers get `Left(Closed)` after the last item, and those
+    * waiting now get it at once. Closing again has no effect.
+    *
+    * If nothing reads the channel any more, waiting sends are not ended by this, but by [[cancel]].
+    */
+  def close(): Unit
+
+  /** Closes the channel for sending, as [[close]] does, because of a failure: whoever sends to it cannot go on, and
+    * what was sent is not all there was to be. Readers get `Left(Failed(cause))` after the last item, in place of
+    * `Left(Closed)`, and sends from now on fail with a [[ChannelClosedException]] that has this cause. If the channel
+    * is closed already, this has no effect.
+    *
+    * An item that could not be made, where others follow, is better sent as one: in a channel of `Try`s, for example.
+    */
+  def fail(cause: Throwable): Unit
 
   /** Restrict this channel to close-only. */
   inline final def asCloseable: java.io.Closeable = this
@@ -129,10 +167,15 @@ trait UnboundedChannel[T] extends BufferedChannel[T]:
 
 /** The exception raised by [[Channel.send send]] (or [[UnboundedChannel.sendImmediately]]) on a closed [[Channel]].
   *
-  * It is also returned wrapped in `Failure` when reading form a closed channel. [[ChannelMultiplexer]] sends
-  * `Failure(ChannelClosedException)` to all subscribers when it receives a `close()` signal.
+  * [[ChannelMultiplexer]] also sends it, as `Failure(ChannelClosedException)`, to all subscribers when it is closed.
   */
-class ChannelClosedException extends Exception
+class ChannelClosedException(cause: Throwable | Null) extends Exception(cause):
+  def this() = this(null)
+
+/** The [[ChannelClosedException]] of a send on a channel that was [[ReadableChannel.cancel cancelled]]: nobody will
+  * read the item.
+  */
+class ChannelCancelledException extends ChannelClosedException
 
 object SyncChannel:
   /** Creates a new [[SyncChannel]]. */
@@ -140,8 +183,8 @@ object SyncChannel:
 
   private class Impl[T] extends Channel.Impl[T] with SyncChannel[T]:
     override def pollRead(r: Reader): Boolean = locked:
-      // match reader with buffer of senders
-      checkClosed(readSource, r) || cells.matchReader(r)
+      // match reader with buffer of senders, which may still wait after the channel is closed
+      cells.matchReader(r) || checkClosed(readSource, r)
 
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       // match reader with buffer of senders
@@ -157,6 +200,9 @@ object BufferedChannel:
     require(size > 0, "Buffered channels must have a buffer size greater than 0")
     val buf = new mutable.Queue[T](size)
 
+    override protected def holdsItems: Boolean = !buf.isEmpty
+    override protected def dropItems(): Unit = buf.clear()
+
     // Match a reader -> check space in buf -> fail
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       checkClosed(src, s) || cells.matchSender(src, s) || senderToBuf(src, s)
@@ -164,8 +210,7 @@ object BufferedChannel:
     // Check space in buf -> fail
     // If we can pop from buf -> try to feed a sender
     override def pollRead(r: Reader): Boolean = locked:
-      if checkClosed(readSource, r) then true
-      else if !buf.isEmpty then
+      if !buf.isEmpty then
         if r.completeNow(Right(buf.head), readSource) then
           buf.dequeue()
           // A cancelled sender may still be queued when its drop request could not acquire the channel lock.
@@ -174,7 +219,7 @@ object BufferedChannel:
             cells.dequeue() // buf always has space available after dequeue
             senderToBuf(src, s)
         true
-      else false
+      else checkClosed(readSource, r) // only once everything sent before the close has been read
 
     // Try to add a sender to the buffer
     def senderToBuf(src: CanSend, s: Sender): Boolean =
@@ -192,19 +237,21 @@ object UnboundedChannel:
   private final class Impl[T]() extends Channel.Impl[T] with UnboundedChannel[T] {
     val buf = new mutable.Queue[T]()
 
+    override protected def holdsItems: Boolean = !buf.isEmpty
+    override protected def dropItems(): Unit = buf.clear()
+
     override def sendImmediately(x: T): Unit =
       var result: SendResult = Left(Closed)
       pollSend(CanSend(x), acceptingListener((r, _) => result = r))
-      if result.isLeft then throw ChannelClosedException()
+      result.left.foreach(end => throw Channel.exception(end))
 
     override def pollRead(r: Reader): Boolean = locked:
-      if checkClosed(readSource, r) then true
-      else if !buf.isEmpty then
+      if !buf.isEmpty then
         if r.completeNow(Right(buf.head), readSource) then
           // there are never senders in the cells
           buf.dequeue()
         true
-      else false
+      else checkClosed(readSource, r) // only once everything sent before the close has been read
 
     override def pollSend(src: CanSend, s: Sender): Boolean = locked:
       if checkClosed(src, s) || cells.matchSender(src, s) then true
@@ -216,18 +263,37 @@ object UnboundedChannel:
 end UnboundedChannel
 
 object Channel:
-  /** Signals that the channel is closed. */
-  case object Closed
+  /** Why a channel gives or takes nothing more: it was [[Closed$ closed]], it [[Failed failed]], or it was
+    * [[Cancelled$ cancelled]].
+    */
+  sealed trait Closed
 
-  type Closed = Closed.type
+  /** Signals that the channel is closed. To a reader, also that nothing was lost: every item sent has been read. */
+  case object Closed extends Closed
+
+  /** Signals that the channel was closed by [[Channel.fail]]. To a reader, that every item sent has been read, but that
+    * the sending side could not send all it had to.
+    */
+  final case class Failed(cause: Throwable) extends Closed
+
+  /** Signals that the channel was [[ReadableChannel.cancel cancelled]] before everything was read. To a reader, that
+    * items may be missing after the last one read; to a sender, that nobody will read what it sends.
+    */
+  case object Cancelled extends Closed
 
   private[async] type Res[T] = Either[Closed, T]
+
+  private[async] def exception(end: Closed): ChannelClosedException = end match
+    case Closed        => ChannelClosedException()
+    case Failed(cause) => ChannelClosedException(cause)
+    case Cancelled     => ChannelCancelledException()
 
   private[async] abstract class Impl[T] extends Channel[T]:
     protected type ReadResult = Res[T]
     protected type SendResult = Res[Unit]
 
-    var isClosed = false
+    // How the channel has ended, or null while it is open. Guarded by the lock.
+    private var ended: Closed | Null = null
     val cells = CellBuf()
 
     // The channel's lock, which its sources hold to match senders with readers, and to queue and drop them.
@@ -245,7 +311,7 @@ object Channel:
       */
     private inline def tryDrop(inline body: Unit): Unit =
       if !lock.isHeldByCurrentThread && lock.tryLock() then
-        try { if !isClosed then body }
+        try body
         finally lock.unlock()
 
     private def dropReader(r: Reader): Unit =
@@ -260,8 +326,9 @@ object Channel:
     def pollSend(src: CanSend, s: Sender): Boolean
 
     protected final def checkClosed[T](src: Async.Source[Res[T]], l: Listener[Res[T]]): Boolean =
-      if isClosed then
-        l.completeNow(Left(Closed), src)
+      val end = ended
+      if end != null then
+        l.completeNow(Left(end), src)
         true
       else false
 
@@ -272,11 +339,28 @@ object Channel:
       override def dropListener(k: Reader): Unit = dropReader(k)
     }
     override final def sendSource(x: T): Source[SendResult] = CanSend(x)
-    override final def close(): Unit =
+    override final def close(): Unit = endSending(Closed)
+    override final def fail(cause: Throwable): Unit = endSending(Failed(cause))
+
+    private def endSending(end: Closed): Unit =
       locked:
-        if !isClosed then
-          isClosed = true
-          cells.cancel()
+        if ended == null then
+          ended = end
+          // Senders that wait began before the close: a reader still takes what they send.
+          if cells.hasReader then cells.cancel(end)
+    override final def cancel(): Unit =
+      locked:
+        // A channel that was closed and has been read to its end has lost nothing, and stays as it is.
+        if ended == null || holdsItems || cells.hasSender then
+          ended = Cancelled
+          dropItems()
+          cells.cancel(Cancelled)
+
+    /** Whether there are items in the channel's buffer, if it has one. Called holding the channel's lock. */
+    protected def holdsItems: Boolean = false
+
+    /** Drops the items in the channel's buffer, if it has one. Called holding the channel's lock. */
+    protected def dropItems(): Unit = ()
 
     /** Complete a pair of locked sender and reader. */
     protected final def complete(src: CanSend, reader: Listener[ReadResult], sender: Listener[SendResult]) =
@@ -366,14 +450,16 @@ object Channel:
             ()
           case listener: (r.type | s.type) => listener
 
-      def cancel() =
-        pending.foreach {
-          case (src, s)  => s.completeNow(Left(Closed), src)
-          case r: Reader => r.completeNow(Left(Closed), readSource)
-        }
-        pending.clear()
+      /** Tells every waiting reader or sender how the channel has ended. */
+      def cancel(end: Closed) =
+        // Emptied first: a listener may use the channel again as it completes.
+        val waiting = pending.removeAll()
         reader = 0
         sender = 0
+        waiting.foreach {
+          case (src, s)  => s.completeNow(Left(end), src)
+          case r: Reader => r.completeNow(Left(end), readSource)
+        }
     end CellBuf
   end Impl
 end Channel
@@ -381,7 +467,8 @@ end Channel
 /** Channel multiplexer is an object where one can register publisher and subscriber channels. When it is run, it
   * continuously races the set of publishers and once it reads a value, it sends a copy to each subscriber.
   *
-  * When a publisher or subscriber channel is closed, it will be removed from the multiplexer's set.
+  * A subscriber channel that is closed is removed from the multiplexer's set, and so is a publisher channel, once every
+  * item it still held has been read.
   *
   * For an unchanging set of publishers and subscribers and assuming that the multiplexer is the only reader of the
   * publisher channels, every subscriber will receive the same set of messages, in the same order and it will be exactly

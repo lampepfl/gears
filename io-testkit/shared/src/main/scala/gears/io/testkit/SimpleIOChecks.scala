@@ -1,5 +1,7 @@
 package gears.io.testkit
 
+import gears.async.Async
+import gears.async.ChannelCancelledException
 import gears.async.Future
 import gears.async.io.Backend
 import gears.async.io.IpAddress
@@ -10,6 +12,7 @@ import gears.async.io.testkit.StreamFixture
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import scala.util.Try
 
 /** Public API stream helpers, using any supplied connected stream fixture. */
 trait SimpleIOChecks extends StreamFixture {
@@ -93,6 +96,22 @@ trait SimpleIOChecks extends StreamFixture {
       }
     }
     assertEquals(outcome, "true true true true")
+  }
+
+  test("SimpleIO over perform: a stream whose reader is cancelled fails its consumer, which is not cancelled") {
+    val failure = running { io ?=>
+      val pool = io.backend.pool(bufferSize = 1024, buffers = 4)
+      val (in, out) = stream(io)
+      try {
+        val cut = Async.group(SimpleIO.chunks(in, pool, backlog = 2)) // its reader ends with the group
+        Try(cut.read())
+      } finally {
+        io.perform(io.ops.close(in))
+        io.perform(io.ops.close(out))
+        pool.close()
+      }
+    }
+    assert(failure.failed.toOption.exists(_.isInstanceOf[ChannelCancelledException]), s"read $failure")
   }
 }
 
