@@ -65,7 +65,10 @@ class HandleStateSuite extends munit.FunSuite, HandleStateFixtures {
 
   test("the owner of a close is told once it is done, whether it asks before or after") {
     val told = AtomicInteger(0)
-    val owner = new CloseListener { def handleClosed(): Unit = told.incrementAndGet(): Unit }
+    val owner = new CloseListener {
+      def handleClosed(): Unit = told.incrementAndGet(): Unit
+      def closeFailed(failure: Throwable): Unit = ()
+    }
 
     val busy = TestHandle()
     busy.claimWork()
@@ -82,6 +85,37 @@ class HandleStateSuite extends munit.FunSuite, HandleStateFixtures {
     late.releaseWork() // closed before its owner asks
     late.onClosed(owner)
     assertEquals(told.get(), 2)
+  }
+
+  test("a failed close is reported to whoever asked for it, not to whoever released the last work") {
+    val failure = new java.io.IOException("closing failed")
+    @volatile var told = List.empty[Throwable | Null]
+    val owner = new CloseListener {
+      def handleClosed(): Unit = told = null :: told
+      def closeFailed(failure: Throwable): Unit = told = failure :: told
+    }
+
+    val busy = TestHandle(failure = failure)
+    busy.claimWork()
+    assert(!busy.requestClose())
+    busy.onClosed(owner)
+    val released = scala.util.Try(busy.releaseWork())
+    assertEquals(told, List[Throwable | Null](failure))
+    assert(released.isSuccess, s"the work itself succeeded: $released")
+    assertEquals(busy.getState, HandleState.ClosedState)
+
+    val late = TestHandle(failure = failure)
+    late.claimWork()
+    assert(!late.requestClose())
+    late.releaseWork() // failed to close before its owner asks
+    late.onClosed(owner)
+    assertEquals(told, List[Throwable | Null](failure, failure))
+
+    // With no work in progress, the close runs in the caller, which sees the failure directly.
+    val idle = TestHandle(failure = failure)
+    val thrown = intercept[java.io.IOException](idle.requestClose())
+    assertEquals(thrown, failure)
+    assertEquals(idle.getState, HandleState.ClosedState)
   }
 
   test("a source starts listening once, however many ops wait, and again only after it was given up") {

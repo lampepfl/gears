@@ -4,6 +4,7 @@ import gears.async.io.ClosedChannelException
 
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
+import scala.util.control.NonFatal
 
 /** Base lifecycle contract for an I/O handle owned by a [[HandleOwner]].
   *
@@ -61,8 +62,15 @@ trait BaseWritableHandle extends BaseHandle
 trait CloseListener:
   def handleClosed(): Unit
 
+  /** Called instead of `handleClosed` when closing failed. The handle still counts as closed and is not closed again.
+    */
+  def closeFailed(failure: Throwable): Unit
+
 object AbstractBaseHandle:
-  private[shareable] case object Closed
+  /** The outcome of a finished close: `failure` is what it failed with, or `null` if it succeeded. */
+  private[shareable] final class Closed(failure: Throwable | Null):
+    def tell(owner: CloseListener): Unit =
+      if failure == null then owner.handleClosed() else owner.closeFailed(failure)
 
 /** Base implementation of [[BaseHandle]] providing the atomic lifecycle, work-claim, and close-notification protocol.
   *
@@ -84,9 +92,18 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
   def cleanup()(using ClosePermit): Boolean
 
   final private def closeHandle()(using ClosePermit): Boolean =
-    // First, before anything is released: whoever waits fails, and whatever listens for the handle drops it.
-    releaseWaiters()
-    val closedSync = cleanup()
+    val closedSync =
+      try
+        // First, before anything is released: whoever waits fails, and whatever listens for the handle drops it.
+        releaseWaiters()
+        cleanup()
+      catch
+        // The handle will not get any more closed than this: tell whoever waits for it, rather than leave them waiting.
+        case NonFatal(e) =>
+          compareAndSetState(ClosingState, ClosedState): Unit
+          closeFailure = e
+          completeClose()
+          throw e
     if closedSync then
       assert(getState == ClosedState)
       completeClose()
@@ -99,7 +116,10 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
     * once closing finishes (whichever happens first). The listener is notified exactly once by whichever arrives
     * second.
     */
-  private val closeListener = AtomicReference[CloseListener | AbstractBaseHandle.Closed.type | Null](null)
+  private val closeListener = AtomicReference[CloseListener | AbstractBaseHandle.Closed | Null](null)
+
+  // What closing failed with. Set by the thread that completes the close, before completing it.
+  private var closeFailure: Throwable | Null = null
 
   /** Finalizes closure by unregistering this handle from `owner` and notifying the registered [[CloseListener]] (or
     * recording completion for a later [[onClosed]] call). Called automatically when [[cleanup]] returns `true`, or by
@@ -107,15 +127,16 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
     */
   protected def completeClose(): Unit =
     owner.closed(this)
-    closeListener.getAndSet(AbstractBaseHandle.Closed) match
-      case owner: CloseListener => owner.handleClosed()
+    val closed = new AbstractBaseHandle.Closed(closeFailure)
+    closeListener.getAndSet(closed) match
+      case owner: CloseListener => closed.tell(owner)
       case _                    => ()
 
   final def onClosed(owner: CloseListener): Unit =
     if !closeListener.compareAndSet(null, owner) then
       closeListener.get() match
-        case AbstractBaseHandle.Closed => owner.handleClosed()
-        case _                         => throw new IllegalStateException("A close already has its owner waiting")
+        case closed: AbstractBaseHandle.Closed => closed.tell(owner)
+        case _ => throw new IllegalStateException("A close already has its owner waiting")
 
   final def open(): Unit =
     if compareAndSetState(UnenteredState, OpenState) then owner.opened(this)
@@ -128,12 +149,13 @@ abstract class AbstractBaseHandle(val owner: HandleOwner) extends BaseHandle:
       case UnenteredState             => throw new IOException("Handle is not open")
 
   /** Releases work claimed via `claimWork`, even if the handle is already closing; the last release on a closing handle
-    * finishes closing it.
+    * finishes closing it. If closing fails, whoever asked for the close is told, not the caller.
     */
   final def releaseWork(): Unit =
     if releaseClaimed() then
       given ClosePermit = ()
-      val _ = closeHandle()
+      try closeHandle(): Unit
+      catch case NonFatal(_) => ()
 
   final def requestClose(): Boolean =
     val begun = beginClose()

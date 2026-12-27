@@ -2,6 +2,7 @@ package gears.async.io
 package posix
 
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.immutable
 import scala.collection.mutable
 import scala.scalanative.libc.errno
 import scala.scalanative.posix.errno.EBADF
@@ -19,11 +20,22 @@ import scala.scalanative.unsigned.*
   * (when `select` sees readiness with no bytes available; actual data readiness is left to kqueue). Call `forget`
   * before closing a descriptor so a reused fd is not watched spuriously.
   */
-private[io] object FifoWatcher {
+private[io] object FifoWatcher extends FifoWatcher(FifoSelect.gears_select_readable(_, _, _))
+
+/** @param select
+  *   waits until one of `count` descriptors is readable and reports which are, like `gears_select_readable`
+  */
+private[io] class FifoWatcher(select: (Ptr[CInt], CInt, Ptr[CInt]) => CInt) {
 
   // Guarded by `lock`: the watches, by descriptor and then by owner, and the thread's wake-up pipe once started.
   private val lock = new Object
-  private val watches = mutable.HashMap.empty[Int, mutable.HashMap[AnyRef, () => Unit]]
+  private val watches = mutable.HashMap.empty[Int, Watched]
+
+  /** The watches of one descriptor. Adding a watch makes a new `Watched`, so that a `select` result can be told apart
+    * from watches added since, whether for the same descriptor or for a new one with the same number.
+    */
+  private final class Watched(val owners: immutable.Map[AnyRef, () => Unit])
+
   private var wakeRead = -1
   private var wakeWrite = -1
   private val started = new AtomicBoolean(false)
@@ -34,7 +46,8 @@ private[io] object FifoWatcher {
   def watch(fd: Int, owner: AnyRef, onReadable: () => Unit): Unit = {
     if !started.get() then start()
     lock.synchronized {
-      watches.getOrElseUpdate(fd, mutable.HashMap.empty).update(owner, onReadable)
+      val others = watches.get(fd).fold(immutable.Map.empty[AnyRef, () => Unit])(_.owners)
+      watches.update(fd, new Watched(others.updated(owner, onReadable)))
       poke()
     }
   }
@@ -70,6 +83,7 @@ private[io] object FifoWatcher {
     var capacity = 16
     var fds = new Array[CInt](capacity)
     var ready = new Array[CInt](capacity)
+    var looked = new Array[Watched | Null](capacity)
     val drain = new Array[Byte](64)
     while true do {
       val count = lock.synchronized {
@@ -77,16 +91,18 @@ private[io] object FifoWatcher {
           capacity = (watches.size + 1) * 2
           fds = new Array[CInt](capacity)
           ready = new Array[CInt](capacity)
+          looked = new Array[Watched | Null](capacity)
         }
         fds(0) = wakeRead
         var i = 1
-        for fd <- watches.keys do {
+        for (fd, watched) <- watches do {
           fds(i) = fd
+          looked(i) = watched
           i += 1
         }
         i
       }
-      val n = FifoSelect.gears_select_readable(fds.at(0), count, ready.at(0))
+      val n = select(fds.at(0), count, ready.at(0))
       if n < 0 then {
         val code = errno.errno
         // A descriptor closed without being forgotten: drop those that are not open, rather than fail every wait.
@@ -103,8 +119,11 @@ private[io] object FifoWatcher {
           while i < count do {
             // Notify waiters only on EOF (`Ended`), which kqueue does not report. When bytes are available, kqueue
             // already reports readability, so drop the watch without notifying to avoid waking the worker twice.
-            if ready(i) == FifoSelect.Ended then watches.remove(fds(i)).foreach(readable ++= _.values)
-            else if ready(i) != 0 then watches.remove(fds(i)): Unit
+            // Watches added since `select` began are kept, for the next `select`.
+            val watched = looked(i)
+            if ready(i) != 0 && watches.get(fds(i)).exists(_ eq watched) then
+              watches.remove(fds(i))
+              if ready(i) == FifoSelect.Ended then readable ++= watched.nn.owners.values
             i += 1
           }
           readable
@@ -116,7 +135,7 @@ private[io] object FifoWatcher {
 }
 
 @extern
-private object FifoSelect {
+private[io] object FifoSelect {
 
   /** Return flag from `gears_select_readable` indicating readability with zero bytes available (EOF). */
   inline val Ended = 1

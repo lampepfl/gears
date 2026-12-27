@@ -151,15 +151,37 @@ trait EventPoller extends PoolSource {
   /** Marked `true` right before closing the queue when the worker exits its loop. */
   @volatile private var closed = false
 
-  /** Wakes the worker (or unparks it if the queue was given up). Ignores errors if `wake` races with `close`. */
+  /** Number of threads inside `trigger`; negative once the queue is being closed, after which no thread may enter.
+    * `close` waits for the threads inside, because the descriptor that `trigger` writes to may be reused for another
+    * file as soon as it is closed.
+    */
+  private val waking = new java.util.concurrent.atomic.AtomicInteger(0)
+
+  /** Registers a thread as entering `trigger`. Returns `false` if the queue is being closed. */
+  private def enterWaking(): Boolean = {
+    var inside = waking.get()
+    while inside >= 0 && !waking.compareAndSet(inside, inside + 1) do inside = waking.get()
+    inside >= 0
+  }
+
+  /** Stops threads entering `trigger` and waits for those inside, which only make one system call. */
+  private def endWaking(): Unit = {
+    waking.addAndGet(Int.MinValue): Unit
+    var tries = 0
+    while waking.get() != Int.MinValue do
+      tries += 1
+      if tries < 64 then Thread.onSpinWait() else Thread.`yield`()
+  }
+
+  /** Wakes the worker (or unparks it if the queue was given up). Does nothing once the queue is closed. */
   final def wake(): Unit =
     if hasGivenUp then wakeWaiting()
-    else if !closed then
+    else if enterWaking() then
       try trigger()
       catch
-        case _: IOException if closed => ()
         // The queue is failing: its worker is then between polls, not waiting in one, or is about to give it up.
         case _: IOException => wakeWaiting()
+      finally waking.decrementAndGet(): Unit
 
   /** Consecutive failed poll attempts since the last successful poll (worker thread only). */
   private var pollFailures = 0
@@ -218,6 +240,7 @@ trait EventPoller extends PoolSource {
 
   override final def close(): Unit = {
     closed = true
+    endWaking()
     // A queue that was given up may have nothing left to close.
     try closeQueue()
     catch case _: IOException if hasGivenUp => ()
