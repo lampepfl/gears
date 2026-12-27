@@ -617,7 +617,7 @@ def uninterruptible[T](body: Async ?=> T)(using ac: Async): T =
   val r =
     try
       val group = CompletionGroup()
-      Async.withNewCompletionGroup(group)(body)
+      Async.withNewCompletionGroup(group)(body)(using ac.uninterrupted)
     finally tracker.unlink()
 
   if tracker.isCancelled then throw new GearsCancellationException()

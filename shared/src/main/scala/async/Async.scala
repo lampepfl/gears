@@ -5,7 +5,6 @@ import gears.async.Listener.withLock
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.locks.ReentrantLock
 import scala.collection.mutable
 import scala.util.boundary
 
@@ -45,41 +44,80 @@ trait Async private[async] (using val support: AsyncSupport, val scheduler: supp
   /** Returns an [[Async]] context of the same kind as this one, with a new cancellation group. */
   def withGroup(group: CompletionGroup): Async
 
+  /** This context, except that its waits end only when their sources complete. Where a wait blocks its thread,
+    * interrupting the thread does not end the wait: the interrupt is kept for the next wait that can be interrupted.
+    */
+  private[async] def uninterrupted: Async = this
+
 object Async extends AsyncImpl:
   /** The [[Async]] implementation based on blocking locks.
     *
     * @note
     *   Does not currently work on Scala.js, due to locks and condvars not being available.
     */
-  private[async] class LockingAsync(val group: CompletionGroup)(using
+  private[async] class LockingAsync(val group: CompletionGroup, interruptible: Boolean = true)(using
       support: AsyncSupport,
       scheduler: support.Scheduler
   ) extends Async(using support, scheduler):
-    private val lock = ReentrantLock()
-    private val condVar = lock.newCondition()
+    /** The listener of one blocking wait. It refuses further results once it has one, or once it is interrupted. */
+    private final class Waiting[T] extends Listener[T], Listener.ListenerLock, Listener.NumberedLock:
+      private val come = numberedLock.newCondition()
+      // Both are guarded by the lock.
+      private var over = false
+      private var had: Option[T] = None
+
+      val lock: Listener.ListenerLock | Null = this
+      val selfNumber: Long = number
+
+      def acquire(): Boolean =
+        numberedLock.lock()
+        if over then numberedLock.unlock()
+        !over
+
+      def release(): Unit = numberedLock.unlock()
+
+      def complete(data: T, source: Async.Source[T]): Unit =
+        had = Some(data)
+        over = true
+        come.signalAll()
+        numberedLock.unlock()
+
+      def result(): T =
+        numberedLock.lock()
+        try
+          while had.isEmpty do
+            if !interruptible then come.awaitUninterruptibly()
+            else
+              try come.await()
+              catch
+                case e: InterruptedException =>
+                  // A result that arrived with the interrupt is not lost: the interrupt is left for the next wait.
+                  if had.isEmpty then throw e
+                  Thread.currentThread().interrupt()
+          had.get
+        finally
+          over = true
+          numberedLock.unlock()
+    end Waiting
 
     /** Wait for completion of async source `src` and return the result */
     override def await[T](src: Async.Source[T]): T =
       src
         .poll()
         .getOrElse:
-          var result: Option[T] = None
-          src.onComplete:
-            Listener.acceptingListener: (t, _) =>
-              lock.lock()
-              try
-                result = Some(t)
-                condVar.signalAll()
-              finally lock.unlock()
-
-          lock.lock()
-          try
-            while result.isEmpty do condVar.await()
-            result.get
-          finally lock.unlock()
+          val waiting = Waiting[T]()
+          src.onComplete(waiting)
+          try waiting.result()
+          catch
+            case e: InterruptedException =>
+              src.dropListener(waiting)
+              throw e
 
     /** An Async of the same kind as this one, with a new cancellation group */
-    override def withGroup(group: CompletionGroup): Async = Async.LockingAsync(group)
+    override def withGroup(group: CompletionGroup): Async = Async.LockingAsync(group, interruptible)
+
+    override private[async] def uninterrupted: Async =
+      if interruptible then Async.LockingAsync(group, interruptible = false) else this
 
   /** A way to introduce asynchronicity into a synchronous environment. */
   trait FromSync private[async] ():
@@ -131,7 +169,7 @@ object Async extends AsyncImpl:
       then async
       else async.withGroup(CompletionGroup.Unlinked)
     group.cancel()
-    group.waitCompletion()(using completionAsync)
+    group.waitCompletion()(using completionAsync.uninterrupted)
 
   /** Runs a body within another completion group. When the body returns, the group is cancelled and its completion
     * awaited with the `Unlinked` group.
