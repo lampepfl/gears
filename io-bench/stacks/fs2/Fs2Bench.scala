@@ -1,17 +1,16 @@
 //> using scala 3.8.4
 //> using jvm system
 //> using dep co.fs2::fs2-io:3.16.0
-//> using dep org.typelevel::cats-effect:3.7.1
+//> using dep org.typelevel::cats-effect:3.7.2
 //> using mainClass Fs2Bench
+
+import java.util.Locale
 
 import cats.effect.{IO, IOApp, Resource}
 import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.Chunk
 import fs2.io.net.{Datagram, DatagramSocket, Network, ServerSocket, Socket, SocketOption}
-
-import java.util.Locale
-
 import Cache.*
 
 /** IP socket benchmark scenarios from `io-bench/stacks/README.md` implemented on fs2-io and Cats Effect. */
@@ -46,13 +45,14 @@ object Fs2Bench {
   }
 
   private def parse(args: List[String], config: Config): Config = args match {
-    case Nil                             => config
-    case "--workers" :: value :: rest     => parse(rest, config.copy(workers = value.toInt))
-    case "--scenarios" :: value :: rest   => parse(rest, config.copy(scenarios = value.split(',').toList.filter(_.nonEmpty)))
+    case Nil                            => config
+    case "--workers" :: value :: rest   => parse(rest, config.copy(workers = value.toInt))
+    case "--scenarios" :: value :: rest =>
+      parse(rest, config.copy(scenarios = value.split(',').toList.filter(_.nonEmpty)))
     case "--scale" :: value :: rest       => parse(rest, config.copy(scale = value.toDouble))
     case "--connections" :: value :: rest => parse(rest, config.copy(connections = value.toInt))
     case "--repeat" :: value :: rest      => parse(rest, config.copy(repeat = value.toInt))
-    case other :: _                       => throw new IllegalArgumentException(s"unknown or incomplete argument: $other")
+    case other :: _ => throw new IllegalArgumentException(s"unknown or incomplete argument: $other")
   }
 
   private var config = Config()
@@ -75,14 +75,14 @@ object Fs2Bench {
   }
 
   private def scenario(name: String): IO[Unit] = name match {
-    case "tcp-pingpong"   => tcpEcho(name, 1, config.n(100_000))
-    case "tcp-concurrent" => tcpEcho(name, config.connections, config.n(5_000))
-    case "tcp-stream"     => tcpStream(name, config.n(20_000))
-    case "tcp-connect"    => tcpConnect(name, config.n(1_000))
-    case "udp-pingpong"   => udpEcho(name, 1, config.n(100_000))
-    case "udp-concurrent" => udpEcho(name, config.connections, config.n(5_000))
-    case "udp-connected"  => udpConnected(name, config.n(100_000))
-    case "tcp-realistic"  => realistic(name, config.connections, config.n(2_000))(serve, ask)
+    case "tcp-pingpong"       => tcpEcho(name, 1, config.n(100_000))
+    case "tcp-concurrent"     => tcpEcho(name, config.connections, config.n(5_000))
+    case "tcp-stream"         => tcpStream(name, config.n(20_000))
+    case "tcp-connect"        => tcpConnect(name, config.n(1_000))
+    case "udp-pingpong"       => udpEcho(name, 1, config.n(100_000))
+    case "udp-concurrent"     => udpEcho(name, config.connections, config.n(5_000))
+    case "udp-connected"      => udpConnected(name, config.n(100_000))
+    case "tcp-realistic"      => realistic(name, config.connections, config.n(2_000))(serve, ask)
     case "tcp-realistic-bulk" =>
       realistic(name, config.connections, config.n(2_000))(serveTogether(_, _, gathering = false), askTogether)
     case "tcp-realistic-gather" =>

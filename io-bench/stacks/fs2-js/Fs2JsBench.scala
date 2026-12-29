@@ -3,7 +3,7 @@
 //> using jsVersion 1.22.0
 //> using jsModuleKind es
 //> using dep co.fs2::fs2-io::3.16.0
-//> using dep org.typelevel::cats-effect::3.7.1
+//> using dep org.typelevel::cats-effect::3.7.2
 //> using mainClass Fs2JsBench
 
 import cats.effect.{ExitCode, IO, IOApp, Resource}
@@ -11,7 +11,6 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.Chunk
 import fs2.io.net.{Network, ServerSocket, Socket, SocketOption}
-
 import Cache.*
 
 /** Realistic and echo benchmark scenarios from `io-bench/stacks/README.md` implemented on fs2-io and Cats Effect for
@@ -34,13 +33,14 @@ object Fs2JsBench extends IOApp {
   }
 
   private def parse(args: List[String], config: Config): Config = args match {
-    case Nil                              => config
-    case "--workers" :: _ :: rest         => parse(rest, config) // one thread: ignored
-    case "--scenarios" :: value :: rest   => parse(rest, config.copy(scenarios = value.split(',').toList.filter(_.nonEmpty)))
+    case Nil                            => config
+    case "--workers" :: _ :: rest       => parse(rest, config) // one thread: ignored
+    case "--scenarios" :: value :: rest =>
+      parse(rest, config.copy(scenarios = value.split(',').toList.filter(_.nonEmpty)))
     case "--scale" :: value :: rest       => parse(rest, config.copy(scale = value.toDouble))
     case "--connections" :: value :: rest => parse(rest, config.copy(connections = value.toInt))
     case "--repeat" :: value :: rest      => parse(rest, config.copy(repeat = value.toInt))
-    case other :: _                       => throw new IllegalArgumentException(s"unknown or incomplete argument: $other")
+    case other :: _ => throw new IllegalArgumentException(s"unknown or incomplete argument: $other")
   }
 
   def run(args: List[String]): IO[ExitCode] = {
@@ -49,8 +49,8 @@ object Fs2JsBench extends IOApp {
   }
 
   private def scenario(config: Config, name: String): IO[Unit] = name match {
-    case "tcp-concurrent" => tcpEcho(name, config.connections, config.n(5_000))
-    case "tcp-realistic"  => realistic(name, config.connections, config.n(2_000))(serve, ask)
+    case "tcp-concurrent"     => tcpEcho(name, config.connections, config.n(5_000))
+    case "tcp-realistic"      => realistic(name, config.connections, config.n(2_000))(serve, ask)
     case "tcp-realistic-bulk" =>
       realistic(name, config.connections, config.n(2_000))(serveTogether(_, _, gathering = false), askTogether)
     case "tcp-realistic-gather" =>
